@@ -98,7 +98,8 @@ mod tests {
             [
                 "sync/JSchoreels/anki-main",
                 "sync/Pedrubik2000/kuma3-anki-core-rwkv",
-                "sync/Pedrubik2000/kuma3-anki-backend-rwkv"
+                "sync/Pedrubik2000/kuma3-anki-backend-rwkv",
+                "sync/Pedrubik2000/kuma3-anki-app-rwkv"
             ]
         );
     }

@@ -45,10 +45,9 @@
     "source": "Pedrubik2000/kuma3-anki-app",
     "ref": "rwkv",
     "kind": "branch",
-    "mode": "port",
+    "mode": "merge",
     "target": "AnkiQuest/AnkiQuest-Android",
-    "why": "kuma3's app side of RWKV (RwkvOffline.kt, deck options), ported by hand: it is a different app",
-    "reviewed": "617683ad03ac8ae661763ccf98733277f753f3d2"
+    "why": "kuma3's app side of RWKV (RwkvOffline.kt, deck options): an AnkiDroid fork like ours, carried on our master"
   },
   {
     "source": "ankidroid/Anki-Android-Backend",
