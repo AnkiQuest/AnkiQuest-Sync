@@ -191,6 +191,7 @@ fn propose(
             change.write(work)?;
             work.push(&change.fallback, &message, Push::Replace)?;
             let new = NewPull {
+                draft: false,
                 base: base.to_owned(),
                 head: change.fallback.clone(),
                 title: change.title.clone(),
@@ -284,6 +285,22 @@ mod tests {
     }
 
     impl Workspace for Remote {
+        fn source_head(&self, _: &str) -> Result<Option<String>, String> {
+            unreachable!()
+        }
+        fn checkout_commit(&self, _: &str) -> Result<(), String> {
+            unreachable!()
+        }
+        fn source_port(
+            &self,
+            _: &dyn crate::github::GitHub,
+            _: &crate::watched::Entry,
+            _: &str,
+            _: &str,
+            _: crate::watched::Apply,
+        ) -> Result<crate::source_port::Proposal, String> {
+            unreachable!()
+        }
         fn checkout(&self, _repo: &str, branch: &str) -> Result<(), String> {
             let files = self
                 .branches

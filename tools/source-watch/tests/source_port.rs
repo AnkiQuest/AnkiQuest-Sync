@@ -1,0 +1,577 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Run the real preview command against completely separate, local Git stores.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+struct Fixture {
+    root: PathBuf,
+    donor: PathBuf,
+    target: PathBuf,
+    from: String,
+}
+
+fn git(path: &Path, args: &[&str]) -> Output {
+    Command::new("git")
+        .current_dir(path)
+        .args(["-c", "user.name=test", "-c", "user.email=test@localhost"])
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn success(out: Output) -> String {
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+fn put(tree: &Path, path: &str, data: impl AsRef<[u8]>) {
+    let dest = tree.join(path);
+    fs::create_dir_all(dest.parent().unwrap()).unwrap();
+    fs::write(dest, data).unwrap();
+}
+
+fn commit(tree: &Path, subject: &str) -> String {
+    success(git(tree, &["add", "-A"]));
+    success(git(tree, &["commit", "--allow-empty", "-qm", subject]));
+    success(git(tree, &["rev-parse", "HEAD"]))
+}
+
+impl Fixture {
+    fn new(name: &str) -> Self {
+        let root = std::env::temp_dir().join(format!("source-port-{}-{name}", std::process::id()));
+        let donor = root.join("donor");
+        let target = root.join("target");
+        for dir in [&donor, &target] {
+            fs::create_dir_all(dir).unwrap();
+            success(git(dir, &["init", "-q", "-b", "master"]));
+        }
+        put(&donor, "rslib/src/scheduler/conflict.rs", "old value\n");
+        let from = commit(&donor, "source before update");
+        put(
+            &target,
+            "rslib/src/scheduler/conflict.rs",
+            "local implementation\n",
+        );
+        commit(&target, "trusted target history");
+        Self {
+            root,
+            donor,
+            target,
+            from,
+        }
+    }
+
+    fn preview(&self, from: &str, tip: &str, library: bool) -> Output {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_source-watch"));
+        command
+            .arg("preview")
+            .arg(&self.donor)
+            .arg(&self.target)
+            .args([from, tip, "owner/source"]);
+        if library {
+            command.arg("--patches-only");
+        }
+        command.output().unwrap()
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+#[test]
+fn clean_source_applies_conflicts_remain_for_review_and_donor_history_stays_out() {
+    let f = Fixture::new("separate");
+    put(
+        &f.donor,
+        "rslib/src/scheduler/ok.rs",
+        "pub const NEW: i32 = 1;\n",
+    );
+    put(
+        &f.donor,
+        "rslib/src/scheduler/conflict.rs",
+        "changed at source\n",
+    );
+    put(
+        &f.donor,
+        "rslib/src/scheduler/weights/ignored.rs",
+        "restricted fixture\n",
+    );
+    put(&f.donor, "model.bin", [0, 255, 1]);
+    put(
+        &f.donor,
+        "qt/aqt/donation_campaign.py",
+        "separately reviewed feature\n",
+    );
+    put(
+        &f.donor,
+        ".github/workflows/ignored.yml",
+        "name: source workflow\n",
+    );
+    let tip = commit(&f.donor, "source update");
+    let blocked = success(git(&f.donor, &["rev-parse", "HEAD:model.bin"]));
+    let report = success(f.preview(&f.from, &tip, false));
+    assert!(
+        report.contains(
+            "1 source files applied cleanly, 0 already match, and 1 need a human port. 4 paths"
+        ),
+        "{report}"
+    );
+    assert_eq!(
+        success(git(
+            &f.target,
+            &["show", ":rslib/src/scheduler/conflict.rs"]
+        )),
+        "local implementation"
+    );
+    assert_eq!(
+        success(git(&f.target, &["show", ":rslib/src/scheduler/ok.rs"])),
+        "pub const NEW: i32 = 1;"
+    );
+    let patch = success(git(
+        &f.target,
+        &[
+            "show",
+            &format!(":.ankiquest/source-ports/owner-source-{tip}.patch"),
+        ],
+    ));
+    assert!(patch.contains("+changed at source"));
+    assert!(!patch.contains("restricted"));
+    assert!(!git(&f.target, &["cat-file", "-e", &tip]).status.success());
+    assert!(
+        !git(&f.target, &["cat-file", "-e", &blocked])
+            .status
+            .success()
+    );
+    assert!(!success(git(&f.target, &["diff", "--cached", "--name-only"])).contains(".github/"));
+}
+
+#[test]
+fn dense_numeric_source_is_rejected_for_all_supported_literal_forms() {
+    let f = Fixture::new("numeric-limits");
+    for (number, separator) in [
+        ("1.0f32", ","),
+        ("1_f32", ";"),
+        ("3i8", " "),
+        ("0x0f_u32", "\n"),
+        ("1.5", "\n\t"),
+    ] {
+        let text = std::iter::repeat_n(number, 300)
+            .collect::<Vec<_>>()
+            .join(separator);
+        put(&f.donor, "rslib/src/scheduler/samples.rs", text);
+        let tip = commit(&f.donor, "source sample");
+        let result = f.preview(&f.from, &tip, false);
+        assert!(
+            !result.status.success(),
+            "{number} should require manual inspection"
+        );
+        assert!(success(git(&f.target, &["diff", "--cached", "--name-only"])).is_empty());
+    }
+}
+
+#[test]
+fn a_draft_bounds_the_combined_size_of_individually_small_source_files() {
+    let f = Fixture::new("total-limit");
+    for n in 0..24 {
+        put(
+            &f.donor,
+            &format!("rslib/src/scheduler/sample_{n}.rs"),
+            format!("// {n}\n{}", "// explanatory source line\n".repeat(3300)),
+        );
+    }
+    let tip = commit(&f.donor, "a large set of small source files");
+    let out = f.preview(&f.from, &tip, false);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("total"));
+    assert!(success(git(&f.target, &["diff", "--cached", "--name-only"])).is_empty());
+}
+
+#[test]
+fn each_source_commit_keeps_its_author_and_the_target_keeps_its_own_history() {
+    let f = Fixture::new("authored-range");
+    let base = success(git(&f.target, &["rev-parse", "HEAD"]));
+    let mut tips = Vec::new();
+    for (author, email, file) in [
+        ("First author", "one@example.org", "one"),
+        ("Second author", "two@example.org", "two"),
+    ] {
+        put(
+            &f.donor,
+            &format!("rslib/src/scheduler/{file}.rs"),
+            format!("pub fn {file}() {{}}\n"),
+        );
+        success(git(&f.donor, &["add", "-A"]));
+        success(git(
+            &f.donor,
+            &[
+                "commit",
+                "-qm",
+                file,
+                "--author",
+                &format!("{author} <{email}>"),
+            ],
+        ));
+        tips.push(success(git(&f.donor, &["rev-parse", "HEAD"])));
+    }
+    let report = success(f.preview(&f.from, &tips[1], false));
+    let head = report
+        .lines()
+        .find_map(|line| line.strip_prefix("Filtered head: "))
+        .expect("filtered commit ID");
+    let history = success(git(
+        &f.target,
+        &[
+            "log",
+            "--reverse",
+            "--format=%an <%ae> %s",
+            &format!("{base}..{head}"),
+        ],
+    ));
+    let lines: Vec<_> = history.lines().collect();
+    assert_eq!(lines.len(), 3);
+    assert_eq!(lines[0], "First author <one@example.org> one");
+    assert_eq!(lines[1], "Second author <two@example.org> two");
+    assert!(lines[2].contains("record source checkpoint"));
+    let checkpoint = success(git(
+        &f.target,
+        &[
+            "show",
+            &format!("{head}:.ankiquest/source-ports/checkpoints/owner/source.json"),
+        ],
+    ));
+    let checkpoint: serde_json::Value = serde_json::from_str(&checkpoint).unwrap();
+    assert_eq!(checkpoint["from"], f.from);
+    assert_eq!(checkpoint["to"], tips[1]);
+    assert_eq!(success(git(&f.target, &["rev-parse", "HEAD"])), base);
+    for source in tips {
+        assert!(
+            !git(&f.target, &["cat-file", "-e", &source])
+                .status
+                .success()
+        );
+    }
+}
+
+#[test]
+fn a_filtered_merge_keeps_both_parents_and_the_side_branch_review_patch() {
+    let f = Fixture::new("source-merge");
+    let base = success(git(&f.target, &["rev-parse", "HEAD"]));
+    success(git(&f.donor, &["checkout", "-q", "-b", "side"]));
+    put(
+        &f.donor,
+        "rslib/src/scheduler/conflict.rs",
+        "side branch update\n",
+    );
+    let side = commit(&f.donor, "the side edit");
+    success(git(&f.donor, &["checkout", "-q", "master"]));
+    put(&f.donor, "rslib/src/scheduler/main.rs", "pub fn top() {}\n");
+    commit(&f.donor, "the main edit");
+    success(git(
+        &f.donor,
+        &["merge", "-q", "--no-ff", "side", "-m", "merge the side"],
+    ));
+    let tip = success(git(&f.donor, &["rev-parse", "HEAD"]));
+    let report = success(f.preview(&f.from, &tip, false));
+    let head = report
+        .lines()
+        .find_map(|s| s.strip_prefix("Filtered head: "))
+        .unwrap();
+    let parents = success(git(
+        &f.target,
+        &["show", "-s", "--format=%P", &format!("{head}^")],
+    ));
+    let parents: Vec<_> = parents.split_whitespace().collect();
+    assert_eq!(parents.len(), 2);
+    for (parent, subject) in parents.iter().zip(["the main edit", "the side edit"]) {
+        assert_eq!(
+            success(git(&f.target, &["show", "-s", "--format=%s", parent])),
+            subject
+        );
+        assert_eq!(
+            success(git(&f.target, &["rev-parse", &format!("{parent}^")])),
+            base
+        );
+    }
+    let path = format!("{head}:.ankiquest/source-ports/owner-source-{side}.patch");
+    assert!(success(git(&f.target, &["show", &path])).contains("+side branch update"));
+    assert!(!git(&f.target, &["cat-file", "-e", &tip]).status.success());
+}
+
+#[test]
+fn external_library_stays_a_reviewable_patch() {
+    let f = Fixture::new("external");
+    put(&f.donor, "src/lib.rs", "pub fn scheduler() {}\n");
+    let tip = commit(&f.donor, "external library");
+    let report = success(f.preview(&f.from, &tip, true));
+    assert!(report.contains("`src/lib.rs`"));
+    assert_eq!(
+        success(git(&f.target, &["diff", "--cached", "--name-only"])),
+        format!(
+            ".ankiquest/source-ports/checkpoints/owner/source.json\n.ankiquest/source-ports/owner-source-{tip}.patch"
+        )
+    );
+    assert!(
+        success(git(
+            &f.target,
+            &[
+                "show",
+                &format!(":.ankiquest/source-ports/owner-source-{tip}.patch")
+            ]
+        ))
+        .contains("+pub fn scheduler() {}")
+    );
+}
+
+#[test]
+fn non_source_content_and_rewritten_history_leave_the_target_clean() {
+    let f = Fixture::new("rejected");
+    put(
+        &f.donor,
+        "rslib/src/scheduler/a.rs",
+        "pub const OK: bool = true;\n",
+    );
+    for data in [
+        vec![0, 255, 1],
+        b"version https://git-lfs.github.com/spec/v1\n".to_vec(),
+        vec![b'A'; 500],
+        "0.034,".repeat(300).into_bytes(),
+        vec![b' '; 2 * 1024 * 1024 + 1],
+    ] {
+        put(&f.donor, "rslib/src/scheduler/z.rs", data);
+        let tip = commit(&f.donor, "invalid source");
+        let out = f.preview(&f.from, &tip, false);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stdout).contains("refused non-source or oversized"));
+        assert_eq!(
+            success(git(&f.target, &["diff", "--cached", "--name-only"])),
+            ""
+        );
+        assert!(!git(&f.target, &["cat-file", "-e", &tip]).status.success());
+    }
+    let tip = success(git(&f.donor, &["rev-parse", "HEAD"]));
+    let out = f.preview(&tip, &f.from, false);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("no longer descends"));
+}
+
+#[cfg(unix)]
+#[test]
+fn retries_after_branch_creation_without_rewriting_history_or_publishing_donor_objects() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let f = Fixture::new("publish-retry");
+    put(
+        &f.donor,
+        "rslib/src/scheduler/scheduler.rs",
+        "pub const PROPOSED: bool = true;\n",
+    );
+    put(&f.donor, "model.bin", [0, 255, 1]);
+    let tip = commit(&f.donor, "proposed source");
+    let blocked = success(git(&f.donor, &["rev-parse", "HEAD:model.bin"]));
+    put(
+        &f.root,
+        "source-blob",
+        success(git(
+            &f.donor,
+            &["rev-parse", "HEAD:rslib/src/scheduler/scheduler.rs"],
+        )),
+    );
+    let base = success(git(&f.target, &["rev-parse", "HEAD"]));
+    let remote = f.root.join("target.git");
+    success(git(
+        &f.root,
+        &[
+            "clone",
+            "--bare",
+            "--no-local",
+            f.target.to_str().unwrap(),
+            remote.to_str().unwrap(),
+        ],
+    ));
+    success(git(&f.donor, &["config", "uploadpack.allowFilter", "true"]));
+    success(git(
+        &f.donor,
+        &["config", "uploadpack.allowAnySHA1InWant", "true"],
+    ));
+    let config = serde_json::json!([{"source":"owner/source","ref":"main","kind":"branch","mode":"draft","apply":"tree","target":"owner/target","reviewed":f.from,"why":"Test."}]);
+    put(&f.root, "watched.json", config.to_string());
+    put(&f.root, "source-tip", &tip);
+    put(
+        &f.root,
+        "bin/gh",
+        r#"#!/bin/sh
+set -eu
+case "$*" in
+  *'graphql'*)
+      git -C "$FIXTURE/donor" cat-file -s "$(cat "$FIXTURE/source-blob")" > "$FIXTURE/probed-size"
+      printf '{"b0":{"oid":"%s","byteSize":%s,"isBinary":%s}}' "$(cat "$FIXTURE/source-blob")" "$(cat "$FIXTURE/probed-size")" "$(cat "$FIXTURE/binary")" ;;
+  *'repos/owner/source/commits/main'*) cat "$FIXTURE/source-tip" ;;
+  *'.default_branch'*) echo master ;;
+  *'pulls?head='*) if [ -f "$FIXTURE/open" ]; then cat "$FIXTURE/open"; fi ;;
+  *'checkpoints/owner/source.json?ref=master'*) echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
+  *'checkpoints/owner/source.json?ref='*) cat "$FIXTURE/orphan.json" ;;
+  *'repos/owner/source/compare/'*) if [ -f "$FIXTURE/open" ]; then echo diverged; else echo ahead; fi ;;
+  *'repos/owner/target/compare/'*) echo ahead ;;
+  *'repos/owner/target/pulls'*)
+      case "$*" in *'draft=true'*) ;; *) exit 70 ;; esac
+      if [ ! -f "$FIXTURE/orphan.json" ]; then echo 'simulated temporary failure' >&2; exit 1; fi
+      echo 'https://github.com/owner/target/pull/17' ;;
+  *'.has_issues'*) echo true ;;
+  *'issues?state=open'*) : ;;
+  *) echo "unexpected fixture request" >&2; exit 1 ;;
+esac
+"#,
+    );
+    fs::set_permissions(f.root.join("bin/gh"), fs::Permissions::from_mode(0o755)).unwrap();
+    let run = || {
+        Command::new(env!("CARGO_BIN_EXE_source-watch"))
+            .current_dir(&f.root)
+            .args(["report", "watched.json", "owner/control", "summary", "work"])
+            .env("FIXTURE", &f.root)
+            .env(
+                "PATH",
+                format!(
+                    "{}:{}",
+                    f.root.join("bin").display(),
+                    std::env::var("PATH").unwrap()
+                ),
+            )
+            .env("GIT_CONFIG_COUNT", "2")
+            .env(
+                "GIT_CONFIG_KEY_0",
+                format!("url.file://{}.insteadOf", remote.display()),
+            )
+            .env("GIT_CONFIG_VALUE_0", "https://github.com/owner/target.git")
+            .env(
+                "GIT_CONFIG_KEY_1",
+                format!("url.file://{}.insteadOf", f.donor.display()),
+            )
+            .env("GIT_CONFIG_VALUE_1", "https://github.com/owner/source.git")
+            .output()
+            .unwrap()
+    };
+    success(git(
+        &f.donor,
+        &["config", "uploadpack.allowFilter", "false"],
+    ));
+    let unfiltered = run();
+    assert!(!unfiltered.status.success());
+    assert!(
+        String::from_utf8_lossy(&unfiltered.stdout)
+            .contains("did not advertise filtered Git fetches")
+    );
+    success(git(&f.donor, &["config", "uploadpack.allowFilter", "true"]));
+    put(&f.root, "binary", "true");
+    let classified_binary = run();
+    assert!(!classified_binary.status.success());
+    assert!(String::from_utf8_lossy(&classified_binary.stdout).contains("before fetching blobs"));
+    let source_blob = fs::read_to_string(f.root.join("source-blob")).unwrap();
+    // Disable network access during the object lookup so the lookup itself
+    // cannot fetch the missing blob from the source.
+    let donor = f.root.join("work.owner-source.donor");
+    assert!(
+        !Command::new("git")
+            .current_dir(&donor)
+            .env("GIT_ALLOW_PROTOCOL", "")
+            .args(["cat-file", "-e", &source_blob])
+            .status()
+            .unwrap()
+            .success()
+    );
+    put(&f.root, "binary", "false");
+    let first = run();
+    assert!(!first.status.success());
+    assert!(
+        String::from_utf8_lossy(&first.stdout).contains("simulated temporary failure"),
+        "{}",
+        String::from_utf8_lossy(&first.stdout)
+    );
+    let branch = format!("refs/heads/source-port/owner/source-{}", f.from);
+    let pushed = success(git(&remote, &["rev-parse", &branch]));
+    assert_eq!(
+        success(git(&remote, &["rev-parse", &format!("{pushed}~2")])),
+        base
+    );
+    let marker = success(git(
+        &remote,
+        &[
+            "show",
+            &format!("{pushed}:.ankiquest/source-ports/checkpoints/owner/source.json"),
+        ],
+    ));
+    put(&f.root, "orphan.json", marker);
+    // Both sides move before the retry. Reproduce the original proposal.
+    let later = commit(&f.donor, "later, unreviewed source");
+    put(&f.root, "source-tip", later);
+    commit(&f.target, "later target commit");
+    success(git(
+        &f.target,
+        &["push", "-q", remote.to_str().unwrap(), "HEAD:master"],
+    ));
+    success(run());
+    assert_eq!(success(git(&remote, &["rev-parse", &branch])), pushed);
+    assert!(!git(&remote, &["cat-file", "-e", &tip]).status.success());
+    assert!(!git(&remote, &["cat-file", "-e", &blocked]).status.success());
+    assert!(
+        fs::read_to_string(f.root.join("summary"))
+            .unwrap()
+            .contains("draft https://github.com/owner/target/pull/17")
+    );
+    put(&f.root, "open", serde_json::json!({"state":"open","head":{"sha":pushed},"html_url":"https://github.com/owner/target/pull/17"}).to_string());
+    let rewritten = run();
+    assert!(!rewritten.status.success());
+    assert!(
+        String::from_utf8_lossy(&rewritten.stdout)
+            .contains("source no longer descends from the pending draft")
+    );
+}
+
+#[test]
+fn accepts_only_the_existing_deterministic_rng_table() {
+    let f = Fixture::new("rng");
+    let path = "rslib/src/rwkv/engine.rs";
+    let numbers = (0..624)
+        .map(|n| n.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let table = format!(
+        "const TORCH_ID_RNG_INITIAL_STATE: [u32; TORCH_ID_RNG_STATE_LEN] = [\n{numbers},\n];"
+    );
+    put(&f.donor, path, &table);
+    put(&f.target, path, &table);
+    let from = commit(&f.donor, "existing deterministic RNG constants");
+    commit(&f.target, "trusted copy of the RNG");
+    put(
+        &f.donor,
+        path,
+        format!("{table}\npub fn ordinary_source() {{}}\n"),
+    );
+    let tip = commit(&f.donor, "edit code around the same RNG");
+    success(f.preview(&from, &tip, false));
+    success(git(&f.target, &["read-tree", "HEAD"]));
+    for changed in [
+        table.replace("201, 202", "201, 902"),
+        format!("{table}\nconst OTHER: &[u32] = &[{numbers}];"),
+    ] {
+        put(&f.donor, path, changed);
+        let tip = commit(&f.donor, "new dense data requires review");
+        let out = f.preview(&from, &tip, false);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stdout).contains("refused non-source or oversized"));
+        assert_eq!(
+            success(git(&f.target, &["diff", "--cached", "--name-only"])),
+            ""
+        );
+    }
+}

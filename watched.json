@@ -3,9 +3,11 @@
     "source": "JSchoreels/anki",
     "ref": "main",
     "kind": "branch",
-    "mode": "merge",
+    "mode": "draft",
+    "apply": "tree",
     "target": "AnkiQuest/AnkiQuest-Anki",
-    "why": "FSRS-7 and the RWKV engine, carried on our master"
+    "why": "Port FSRS-7 and RWKV source changes. The fork history contains trained models without redistribution rights.",
+    "reviewed": "3083f288fbfa03b35d61f2c53194bee4a3282eae"
   },
   {
     "source": "JSchoreels/fsrs-rs",
@@ -29,9 +31,11 @@
     "source": "Pedrubik2000/kuma3-anki-core",
     "ref": "rwkv",
     "kind": "branch",
-    "mode": "merge",
+    "mode": "draft",
+    "apply": "tree",
     "target": "AnkiQuest/AnkiQuest-Anki",
-    "why": "kuma3's offline RWKV scheduler, carried on our master"
+    "why": "Port kuma3's offline scheduler source. The fork history contains trained models without redistribution rights.",
+    "reviewed": "d4f47c2e4b455695ac737608f5d6565fc9171950"
   },
   {
     "source": "Pedrubik2000/kuma3-anki-backend",

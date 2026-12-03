@@ -100,15 +100,42 @@ and app, and new upstream backend versions. Each entry in `watched.json` has a
 
 | Mode | Sources | What happens | Reviewed |
 |---|---|---|---|
-| `merge` | JSchoreels/anki `main`, kuma3's core `rwkv` (AnkiQuest-Anki); kuma3's backend `rwkv` (AnkiQuest-Android-Backend) | The `sync` job merges it like an upstream, on `sync/<owner>/<repo>-<ref>`, with the same pull request title, body and conflict handling. The fork's `AGENTS.md` is kept as it is. | Once the pull request is merged, the source's commits are in the fork's branch and the next run finds nothing new. No `reviewed` field. |
+| `merge` | kuma3's backend `rwkv` (AnkiQuest-Android-Backend) | The `sync` job merges it like an upstream on `sync/<owner>/<repo>-<ref>`. The fork keeps its `AGENTS.md`. | The target branch records which commits have landed. |
 | `pin` | JSchoreels/fsrs-rs `main` (`fsrs` in AnkiQuest-Anki's `Cargo.toml`) | The `watch` job moves the `rev` in `Cargo.toml` to the source's head, runs `cargo update -p <package>`, pushes `sync/<owner>/<repo>-<ref>` and opens or updates one pull request, `chore(deps): bump <package> to <owner>/<repo> <commit>`. With that pull request open, it adds to its branch, so fixes pushed there stay. | The commit the fork's default branch pins. No `reviewed` field. |
-| `port` | open-spaced-repetition/fsrs-rs (no fork or pin of ours: it reaches us through JSchoreels/fsrs-rs); kuma3's app `rwkv` (a different app, ported by hand); ankidroid/Anki-Android-Backend's version (`kind: version`, a release step: see its `why`) | The `watch` job opens or updates one issue in the fork it feeds, listing the new commits or the new version. A fork with issues disabled gets the issue here, in AnkiQuest-Sync, titled with the fork's name. | `reviewed`: after porting or skipping, set it to the reported commit or version; the issue closes on the next run. |
+| `draft` | JSchoreels/anki `main` and kuma3's core `rwkv` | The watcher replays each eligible change with the source commit’s author on a draft branch. A maintainer ports or skips conflicts. | A merge commit carries the accepted checkpoint into the target. Closing the draft without merging stops that entry. |
+| `port` | kuma3's app `rwkv`, open-spaced-repetition/fsrs-rs, and ankidroid/Anki-Android-Backend's version | The `watch` job opens or updates one issue per source with new commits or a new version. A fork with issues disabled gets its issue in AnkiQuest-Sync. | After porting or skipping a change, set `reviewed` to the source commit or version. The next run closes the issue when the source is current. |
 
-A `merge` or `pin` entry closes an issue left from when it was ported. The
-first merge of a source whose commits we carried as rewritten ports brings
-its whole history and conflicts where the ports differ; resolve them on the
-branch once, and later pull requests bring only new commits. Every source is
-checked even when one fails; the job then fails, naming the failed sources.
+The two scheduler forks contain trained models without redistribution rights.
+Each draft replays individual source commits onto the target’s history. It
+preserves authors, author dates, and the parents of a source merge. Only
+reviewed source areas and regular files are eligible. The donor has a separate
+object store. Before a remote blob is fetched, GitHub must identify it as text
+within that path’s size limit. Its contents are checked again before staging.
+The draft lists excluded directories and their counts.
+
+With `"apply": "tree"`, eligible changes apply to the target index. With
+`"apply": "patch_only"`, external library edits are kept as text patches.
+Conflicting changes also go into a separate patch per source commit in
+`.ankiquest/source-ports/`. Port or explicitly skip them and remove the patches
+before merging. Merge the reviewed branch with a merge commit to preserve
+the individual source authors.
+
+The initial source revision is `reviewed` in `watched.json`. A merged draft
+carries its checkpoint in
+`.ankiquest/source-ports/checkpoints/<source-owner>/<source-repo>.json`.
+The next run starts from its `to` revision. An open draft keeps its branch and
+its proposed range. If a draft is closed without merging, reopen it or record
+the deliberate decision in the target checkpoint before continuing. A source
+rewrite, unexpected file, or size limit stops that entry for inspection.
+
+To preview the same history without pushing, use
+`source-watch preview <donor> <disposable-target-checkout> <reviewed-sha> <source-sha> <owner/repo>`.
+Add `--patches-only` for an external library. The command prints the filtered
+commit ID and leaves the target branch at its original revision.
+
+A `merge`, `pin` or `draft` entry closes an issue left from when it was ported.
+The full-history watched merge applies to kuma3’s backend. Every source is
+checked even when one fails, and the job names every failed source.
 The logic is `tools/source-watch` (also the `sync` job's matrix, `source-watch
 matrix forks.json watched.json`), a Rust tool tested by the `check` workflow.
 

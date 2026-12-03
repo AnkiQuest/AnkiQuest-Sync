@@ -93,13 +93,12 @@ mod tests {
             .filter(|r| r.guidance == Guidance::Keep)
             .map(|r| r.branch.as_str())
             .collect();
-        assert_eq!(
-            merged,
-            [
-                "sync/JSchoreels/anki-main",
-                "sync/Pedrubik2000/kuma3-anki-core-rwkv",
-                "sync/Pedrubik2000/kuma3-anki-backend-rwkv"
-            ]
-        );
+        assert_eq!(merged, ["sync/Pedrubik2000/kuma3-anki-backend-rwkv"]);
+        for source in ["JSchoreels/anki", "Pedrubik2000/kuma3-anki-core"] {
+            let entry = entries.iter().find(|entry| entry.source == source).unwrap();
+            assert!(
+                matches!(&entry.mode, Mode::Draft { reviewed, apply: crate::watched::Apply::Tree } if crate::source_port::revision(reviewed))
+            );
+        }
     }
 }

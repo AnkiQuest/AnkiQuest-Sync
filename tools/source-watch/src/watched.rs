@@ -28,6 +28,14 @@ pub enum Kind {
     Version { file: String, key: String },
 }
 
+/// How selected source changes enter a draft for this target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Apply {
+    Tree,
+    PatchOnly,
+}
+
 /// How the source's changes reach the target.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "mode", rename_all = "lowercase")]
@@ -43,6 +51,9 @@ pub enum Mode {
     /// Changes need a person (porting by hand, or the release steps in
     /// `why`): the watch job opens an issue until `reviewed` is moved.
     Port { reviewed: String },
+    /// Prepare a draft from allowed source text on the target's own history.
+    /// External libraries use patch-only review because their tree differs.
+    Draft { reviewed: String, apply: Apply },
 }
 
 impl Entry {
