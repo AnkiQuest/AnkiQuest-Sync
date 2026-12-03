@@ -128,6 +128,12 @@ repository's default branch:
    `art-release`) and opens or updates one pull request from it with
    auto-merge on: it squash-merges, or joins the merge queue, once the
    branch's rules are met. The job summary says the push was refused and why.
+5. Auto-merge waits for any approval the ruleset requires, and nobody
+   reviews these pull requests. So when a later run finds the pull request
+   still carrying the same files and every check passed, it merges it with
+   `gh pr merge --admin`: the token's account bypasses the ruleset for pull
+   requests. Pending or failed checks leave it open. The jobs run every
+   three hours, so a pull request waits at most that long after its checks.
 
 Nothing is force-pushed, and the default branch is never deleted or rewritten.
 Once a push lands, an open fallback pull request is closed.
@@ -164,10 +170,10 @@ issues with the job's `GITHUB_TOKEN`.
   `art-consumers.json` (already granted), and the token's account must be a
   bypass actor, with mode "always" so direct pushes pass, of each of those
   repositories' default-branch ruleset. Repositories without a ruleset need
-  nothing. Without the bypass the push is refused and the fallback pull
-  request is used: that needs Pull requests write (already granted) and
-  auto-merge allowed in the repository, and still waits for any review the
-  ruleset requires.
+  nothing. With the bypass in mode "pull_request", or without it, the push is
+  refused and the fallback pull request is used: that needs Pull requests
+  write (already granted). A later run merges it past the review rule once
+  its checks pass, which needs the bypass in either mode.
 
 ## Licence
 

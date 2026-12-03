@@ -12,8 +12,9 @@
 # AnkiQuest-Agents, and the token's account bypasses the branch's ruleset.
 # A refused push is tried once more on the latest branch; refused again, the
 # commit goes to branch agents-sync and one pull request with auto-merge on,
-# and the job summary says so. Nothing is force-pushed. `source-watch land`
-# does this.
+# and the job summary says so. A later run merges that pull request with
+# the account's pull request bypass once its checks pass. Nothing is
+# force-pushed. `source-watch land` does this.
 #
 # TARGETS: the repositories; AGENTS.md lives on each one's default branch.
 # tools/fork-sync writes the file (`fork-sync agents ... merged`).
@@ -27,7 +28,7 @@ name: Distribute AGENTS.md
 
 on:
   schedule:
-    - cron: "17 3 * * *"
+    - cron: "17 */3 * * *"
   workflow_dispatch:
   repository_dispatch:
     types: [agents-changed]
@@ -114,7 +115,7 @@ jobs:
             echo "@AGENTS.md" > claude.md
             echo "Generated from AnkiQuest/AnkiQuest-Agents $source_sha. Change the rules there, not here: shared.md for all repositories, repos/${repo#*/}.md for this one.
 
-          AnkiQuest-Sync pushes these updates to $branch directly. It opened this pull request because the push was refused; it merges by itself once its checks pass." > body.md
+          AnkiQuest-Sync pushes these updates to $branch directly. It opened this pull request because the push was refused; a later run of AnkiQuest-Sync merges it once its checks pass." > body.md
 
             source-watch land "$repo" agents-sync "$title" \
               "Generated from AnkiQuest/AnkiQuest-Agents $source_sha: shared.md and repos/${repo#*/}.md." \
