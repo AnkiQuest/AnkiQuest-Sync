@@ -94,11 +94,22 @@ mod tests {
             .map(|r| r.branch.as_str())
             .collect();
         assert_eq!(merged, ["sync/Pedrubik2000/kuma3-anki-backend-rwkv"]);
-        for source in ["JSchoreels/anki", "Pedrubik2000/kuma3-anki-core"] {
+        use crate::watched::Apply;
+        for (source, expected) in [
+            ("JSchoreels/anki", Apply::Tree),
+            ("Pedrubik2000/kuma3-anki-core", Apply::Tree),
+            ("JSchoreels/fsrs-rs", Apply::PatchOnly),
+        ] {
             let entry = entries.iter().find(|entry| entry.source == source).unwrap();
             assert!(
-                matches!(&entry.mode, Mode::Draft { reviewed, apply: crate::watched::Apply::Tree } if crate::source_port::revision(reviewed))
+                matches!(&entry.mode, Mode::Draft { reviewed, apply } if *apply == expected && crate::source_port::revision(reviewed)),
+                "{source} must open a filtered {expected:?} draft"
             );
         }
+        let official = entries
+            .iter()
+            .find(|entry| entry.source == "open-spaced-repetition/fsrs-rs")
+            .unwrap();
+        assert!(matches!(&official.mode, Mode::Pin { package } if package == "fsrs"));
     }
 }

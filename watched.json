@@ -13,19 +13,20 @@
     "source": "JSchoreels/fsrs-rs",
     "ref": "main",
     "kind": "branch",
-    "mode": "pin",
-    "package": "fsrs",
+    "mode": "draft",
+    "apply": "patch_only",
     "target": "AnkiQuest/AnkiQuest-Anki",
-    "why": "the fsrs-rs fork FSRS-7 depends on (Cargo.toml pins a commit)"
+    "why": "Review changes to the former FSRS dependency as attributed source patches for the Anki core.",
+    "reviewed": "4d829b655310eca64362fd0b0075149ad1daa889"
   },
   {
     "source": "open-spaced-repetition/fsrs-rs",
     "ref": "main",
     "kind": "branch",
-    "mode": "port",
+    "mode": "pin",
+    "package": "fsrs",
     "target": "AnkiQuest/AnkiQuest-Anki",
-    "why": "upstream of JSchoreels/fsrs-rs; its changes reach us once JSchoreels/fsrs-rs takes them",
-    "reviewed": "9fb03928d8c8fd84f5b9df2b2f6ddc631e6cae81"
+    "why": "Cargo.toml pins the official FSRS dependency. Propose a new revision in a dependency pull request."
   },
   {
     "source": "Pedrubik2000/kuma3-anki-core",

@@ -159,10 +159,4 @@ mod tests {
         assert_eq!(property("VERSION_NAME=\n", "VERSION_NAME"), None);
         assert_eq!(property("", "VERSION_NAME"), None);
     }
-
-    #[test]
-    fn reads_the_committed_file() {
-        let text = include_str!("../../../watched.json");
-        assert!(!parse(text).unwrap().is_empty());
-    }
 }
