@@ -23,6 +23,10 @@ const MIN_ENCODED_LINE: usize = 32;
 const MIN_HEX_WORD: usize = 8;
 const MAX_NUMERIC_RUN: usize = 256;
 const RNG_WORDS: usize = 624;
+// Longest source author name, email or date carried into a filtered commit.
+const MAX_IDENTITY: usize = 320;
+// Longer source subjects are replaced by a generic one.
+const MAX_SUBJECT: usize = 300;
 const REGULAR: &str = "100644";
 const ABSENT: &str = "000000";
 
@@ -686,14 +690,14 @@ impl Author {
         };
         if [name, email, date].iter().any(|field| {
             field.is_empty()
-                || field.len() > 320
+                || field.len() > MAX_IDENTITY
                 || field
                     .chars()
                     .any(|c| c.is_control() || matches!(c, '<' | '>'))
         }) {
             return Err("invalid source author identity or date".into());
         }
-        let subject = if subject.len() <= 300
+        let subject = if subject.len() <= MAX_SUBJECT
             && !subject.chars().any(char::is_control)
             && safe_text(subject.as_bytes(), None)
         {
