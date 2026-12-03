@@ -17,8 +17,16 @@ const MAX_QT_SCHEDULER_BYTES: usize = 1152 * 1024;
 const MAX_DRAFT_BYTES: usize = 1024 * 1024;
 const MAX_REVIEW_BYTES: usize = 8 * 1024 * 1024;
 const MAX_ENCODED_RUN: usize = 450;
+// A wrapped line of encoded data: MIME base64 uses 76 characters.
+const MIN_ENCODED_LINE: usize = 32;
+// An unprefixed hex word as long as an f32 bit pattern counts as a number.
+const MIN_HEX_WORD: usize = 8;
 const MAX_NUMERIC_RUN: usize = 256;
 const RNG_WORDS: usize = 624;
+// Longest source author name, email or date carried into a filtered commit.
+const MAX_IDENTITY: usize = 320;
+// Longer source subjects are replaced by a generic one.
+const MAX_SUBJECT: usize = 300;
 const REGULAR: &str = "100644";
 const ABSENT: &str = "000000";
 
@@ -128,12 +136,35 @@ fn safe_text(data: &[u8], known_rng: Option<&str>) -> bool {
             return false;
         }
     }
+    if !encoded_lines(s) {
+        return false;
+    }
     // The existing 624-word RNG seed is deterministic source data. Permit
     // only a byte-for-byte copy of this declaration from the trusted target.
     if let Some((before, after)) = known_rng.and_then(|table| s.split_once(table)) {
         return ordinary_numbers(before) && ordinary_numbers(after);
     }
     ordinary_numbers(s)
+}
+
+// Encoded data wrapped across lines, bare or as quoted string chunks, is one
+// run: a newline or a quote must not reset the encoded-run limit.
+fn encoded_lines(s: &str) -> bool {
+    let mut run = 0;
+    for line in s.lines() {
+        let body = line
+            .trim()
+            .trim_matches(|c| matches!(c, '"' | '\'' | ',' | ';' | '\\'));
+        let encoded = body.len() >= MIN_ENCODED_LINE
+            && body
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='));
+        run = if encoded { run + body.len() } else { 0 };
+        if run >= MAX_ENCODED_RUN {
+            return false;
+        }
+    }
+    true
 }
 
 fn ordinary_numbers(s: &str) -> bool {
@@ -156,6 +187,9 @@ fn ordinary_numbers(s: &str) -> bool {
 
 fn numeric_literal(token: &str) -> bool {
     let token = token.trim_start_matches(['+', '-']).replace('_', "");
+    if token.len() >= MIN_HEX_WORD && token.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return true;
+    }
     let suffixes = [
         "usize", "isize", "u128", "i128", "u64", "i64", "u32", "i32", "u16", "i16", "u8", "i8",
     ];
@@ -656,14 +690,14 @@ impl Author {
         };
         if [name, email, date].iter().any(|field| {
             field.is_empty()
-                || field.len() > 320
+                || field.len() > MAX_IDENTITY
                 || field
                     .chars()
                     .any(|c| c.is_control() || matches!(c, '<' | '>'))
         }) {
             return Err("invalid source author identity or date".into());
         }
-        let subject = if subject.len() <= 300
+        let subject = if subject.len() <= MAX_SUBJECT
             && !subject.chars().any(char::is_control)
             && safe_text(subject.as_bytes(), None)
         {

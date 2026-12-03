@@ -181,6 +181,49 @@ fn dense_numeric_source_is_rejected_for_all_supported_literal_forms() {
 }
 
 #[test]
+fn encoded_data_wrapped_across_lines_or_quoted_as_hex_is_rejected() {
+    let f = Fixture::new("encoded-limits");
+
+    // Pseudo-random characters, so the samples look like real encoded weights.
+    let mut state: u32 = 7;
+    let mut line = |alphabet: &[u8], len: usize| {
+        (0..len)
+            .map(|_| {
+                state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                alphabet[(state >> 16) as usize % alphabet.len()] as char
+            })
+            .collect::<String>()
+    };
+    let base64 = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let hex = b"0123456789abcdef";
+
+    // MIME-wrapped base64, bare and as quoted string chunks.
+    let wrapped = (0..100)
+        .map(|_| line(base64, 76))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let quoted = (0..100)
+        .map(|_| format!("    \"{}\",", line(base64, 76)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    // f32 bit patterns written as unprefixed hex strings.
+    let words = (0..300)
+        .map(|_| format!("\"{}\"", line(hex, 8)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut accepted = vec![];
+    for (name, text) in [("wrapped", wrapped), ("quoted", quoted), ("hex", words)] {
+        put(&f.donor, "rslib/src/scheduler/samples.rs", text);
+        let tip = commit(&f.donor, "source sample");
+        if f.preview(&f.from, &tip, false).status.success() {
+            accepted.push(name);
+        }
+        success(git(&f.target, &["read-tree", "HEAD"]));
+    }
+    assert!(accepted.is_empty(), "accepted encoded data: {accepted:?}");
+}
+
+#[test]
 fn a_draft_bounds_the_combined_size_of_individually_small_source_files() {
     let f = Fixture::new("total-limit");
     for n in 0..24 {
