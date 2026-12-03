@@ -6,7 +6,10 @@
 //! token's account bypasses the branch's rules. A refused push (no bypass,
 //! or the branch moved) is tried once more on the latest branch; if that is
 //! refused too, the files go to the fallback branch's pull request instead,
-//! with auto-merge on. Nothing is ever force-pushed.
+//! with auto-merge on. Auto-merge alone never merges it where the branch
+//! needs an approval nobody gives, so a later run merges the pull request
+//! with the account's pull request bypass once its checks pass and it still
+//! carries the change. Nothing is ever force-pushed.
 
 use crate::github::{NewPull, Pull};
 use crate::workspace::{Push, Workspace};
@@ -23,6 +26,22 @@ pub trait Pulls {
     fn close_pull(&self, repo: &str, number: u64, comment: &str) -> Result<(), String>;
     /// Squash-merges, or joins the merge queue, once the branch's rules are met.
     fn auto_merge(&self, repo: &str, number: u64) -> Result<(), String>;
+    /// Where the pull request's checks stand.
+    fn checks(&self, repo: &str, number: u64) -> Result<Checks, String>;
+    /// Squash-merges now with the account's pull request bypass.
+    fn bypass_merge(&self, repo: &str, number: u64) -> Result<(), String>;
+}
+
+/// Where a pull request's checks stand.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Checks {
+    /// Some check is still queued or running, or none reported yet.
+    #[default]
+    Pending,
+    /// Every check finished without failing.
+    Passed,
+    /// A check failed or was cancelled.
+    Failed,
 }
 
 /// What to land: files (path in the repository, new text), the commit and
@@ -46,6 +65,9 @@ pub enum Outcome {
     Pushed { closed: Option<u64> },
     /// The push was refused (`reason`); the pull request carries the files.
     Proposed { url: String, reason: String },
+    /// The pull request already carried the files, its checks passed, and
+    /// it was merged with the pull request bypass.
+    Merged { url: String },
 }
 
 /// Why the retry was skipped: the files changed on the branch meanwhile, so
@@ -154,6 +176,10 @@ fn propose(
     let pull = match open {
         Some(pull) => {
             work.checkout(repo, &change.fallback)?;
+            // Unchanged since the last run: merge it once its checks pass
+            if change.current(work) {
+                return settle(gh, repo, pull, reason);
+            }
             change.write(work)?;
             work.push(&change.fallback, &message, Push::Update)?;
             gh.edit_pull(repo, pull.number, &change.title, &change.body)?;
@@ -180,6 +206,19 @@ fn propose(
     })
 }
 
+/// An open fallback pull request that already has the files: merged with
+/// the bypass once its checks pass, left waiting otherwise.
+fn settle(gh: &impl Pulls, repo: &str, pull: Pull, reason: String) -> Result<Outcome, String> {
+    if gh.checks(repo, pull.number)? != Checks::Passed {
+        return Ok(Outcome::Proposed {
+            url: pull.html_url,
+            reason,
+        });
+    }
+    gh.bypass_merge(repo, pull.number)?;
+    Ok(Outcome::Merged { url: pull.html_url })
+}
+
 /// The summary line for one repository.
 pub fn line(repo: &str, outcome: &Outcome) -> String {
     match outcome {
@@ -195,6 +234,7 @@ pub fn line(repo: &str, outcome: &Outcome) -> String {
             let reason = reason.lines().next().unwrap_or_default();
             format!("{repo}: push refused ({reason}); pull request {url} with auto-merge")
         }
+        Outcome::Merged { url } => format!("{repo}: merged {url} with the pull request bypass"),
     }
 }
 
@@ -217,6 +257,8 @@ mod tests {
         /// Files the default branch gets after the first refusal (someone merged).
         moved: Vec<(String, String)>,
         open: Option<Pull>,
+        /// The open pull request's checks.
+        checks: Checks,
         checkout: RefCell<(String, HashMap<String, String>)>,
         log: RefCell<Vec<String>>,
     }
@@ -327,6 +369,60 @@ mod tests {
         fn auto_merge(&self, _repo: &str, number: u64) -> Result<(), String> {
             self.log.borrow_mut().push(format!("auto-merge #{number}"));
             Ok(())
+        }
+
+        fn checks(&self, _repo: &str, _number: u64) -> Result<Checks, String> {
+            Ok(self.checks)
+        }
+
+        fn bypass_merge(&self, _repo: &str, number: u64) -> Result<(), String> {
+            self.log.borrow_mut().push(format!("merge #{number}"));
+            Ok(())
+        }
+    }
+
+    /// An open fallback pull request that already carries the change.
+    fn waiting(checks: Checks) -> Remote {
+        let r = Remote {
+            open: open(),
+            checks,
+            ..Remote::new(&[(
+                "AGENTS.md",
+                "old
+",
+            )])
+        };
+        let files = change().files.into_iter().collect();
+        r.branches.borrow_mut().insert(FALLBACK.into(), files);
+        *r.refusals.borrow_mut() = 2;
+        r
+    }
+
+    #[test]
+    fn merges_a_fallback_pull_request_whose_checks_passed() {
+        let r = waiting(Checks::Passed);
+        let outcome = land(&r, &r, &change()).unwrap();
+        assert_eq!(
+            outcome,
+            Outcome::Merged {
+                url: "https://github.com/o/r/pull/3".into()
+            }
+        );
+        assert_eq!(r.log()[4..], ["checkout agents-sync", "merge #3"]);
+        assert_eq!(
+            line(REPO, &outcome),
+            "AnkiQuest/AnkiQuest-Server: merged https://github.com/o/r/pull/3 \
+             with the pull request bypass"
+        );
+    }
+
+    #[test]
+    fn leaves_a_fallback_pull_request_whose_checks_did_not_pass() {
+        for checks in [Checks::Pending, Checks::Failed] {
+            let r = waiting(checks);
+            let outcome = land(&r, &r, &change()).unwrap();
+            assert!(matches!(outcome, Outcome::Proposed { .. }), "{outcome:?}");
+            assert_eq!(r.log()[4..], ["checkout agents-sync"], "{checks:?}");
         }
     }
 

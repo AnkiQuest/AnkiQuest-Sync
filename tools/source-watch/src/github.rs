@@ -6,6 +6,8 @@ use std::process::Command;
 
 use serde::Deserialize;
 
+use crate::land::Checks;
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Issue {
     pub number: u64,
@@ -312,17 +314,151 @@ impl crate::land::Pulls for Gh {
     fn auto_merge(&self, repo: &str, number: u64) -> Result<(), String> {
         let number = number.to_string();
         let args = ["pr", "merge", &number, "--repo", repo, "--auto", "--squash"];
-        let out = Command::new("gh")
-            .args(args)
-            .output()
-            .map_err(|e| format!("gh: {e}"))?;
-        if out.status.success() {
-            return Ok(());
+        gh(&args).map_err(|e| {
+            format!(
+                "#{number}: auto-merge could not be turned on (allow auto-merge in the \
+                 repository's settings): {e}"
+            )
+        })?;
+        Ok(())
+    }
+
+    /// The check runs and statuses of the pull request's head, from
+    /// `gh pr view --json statusCheckRollup`.
+    fn checks(&self, repo: &str, number: u64) -> Result<Checks, String> {
+        let number = number.to_string();
+        let args = [
+            "pr",
+            "view",
+            &number,
+            "--repo",
+            repo,
+            "--json",
+            "statusCheckRollup",
+        ];
+        let out = gh(&args)?;
+        let view: RawChecks = serde_json::from_str(&out).map_err(|e| format!("#{number}: {e}"))?;
+        Ok(rollup(&view.status_check_rollup))
+    }
+
+    /// `gh pr merge --admin`: merges past the approval rule and the merge
+    /// queue, which the account's pull request bypass allows.
+    fn bypass_merge(&self, repo: &str, number: u64) -> Result<(), String> {
+        let number = number.to_string();
+        gh(&[
+            "pr", "merge", &number, "--repo", repo, "--admin", "--squash",
+        ])?;
+        Ok(())
+    }
+}
+
+/// Runs `gh` with `args` and returns its output.
+fn gh(args: &[&str]) -> Result<String, String> {
+    let out = Command::new("gh")
+        .args(args)
+        .output()
+        .map_err(|e| format!("gh: {e}"))?;
+    if out.status.success() {
+        return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+    }
+    Err(format!(
+        "gh {}: {}",
+        args.first().copied().unwrap_or_default(),
+        String::from_utf8_lossy(&out.stderr).trim()
+    ))
+}
+
+#[derive(Deserialize)]
+struct RawChecks {
+    #[serde(rename = "statusCheckRollup")]
+    status_check_rollup: Vec<RawCheck>,
+}
+
+/// A check run (`status`, `conclusion`) or a commit status (`state`).
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawCheck {
+    status: Option<String>,
+    conclusion: Option<String>,
+    state: Option<String>,
+}
+
+/// Conclusions and states that let a pull request merge.
+const PASSING: [&str; 3] = ["SUCCESS", "SKIPPED", "NEUTRAL"];
+/// Check run statuses of a check that has not finished.
+const RUNNING: [&str; 4] = ["QUEUED", "IN_PROGRESS", "WAITING", "PENDING"];
+/// A commit status that has not finished.
+const STATUS_PENDING: &str = "PENDING";
+
+/// Pending while any check runs or none reported; failed on any other result.
+fn rollup(checks: &[RawCheck]) -> Checks {
+    if checks.is_empty() {
+        return Checks::Pending;
+    }
+    let mut result = Checks::Passed;
+    for check in checks {
+        let running = check
+            .status
+            .as_deref()
+            .is_some_and(|s| RUNNING.contains(&s))
+            || check.state.as_deref() == Some(STATUS_PENDING);
+        if running {
+            result = Checks::Pending;
+            continue;
         }
-        Err(format!(
-            "#{number}: auto-merge could not be turned on (allow auto-merge in the \
-             repository's settings): {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ))
+        let verdict = check.conclusion.as_deref().or(check.state.as_deref());
+        if !verdict.is_some_and(|v| PASSING.contains(&v)) {
+            return Checks::Failed;
+        }
+    }
+    result
+}
+
+#[cfg(test)]
+mod rollup_tests {
+    use super::*;
+
+    fn run(status: &str, conclusion: Option<&str>) -> RawCheck {
+        RawCheck {
+            status: Some(status.into()),
+            conclusion: conclusion.map(Into::into),
+            state: None,
+        }
+    }
+
+    fn status(state: &str) -> RawCheck {
+        RawCheck {
+            state: Some(state.into()),
+            ..RawCheck::default()
+        }
+    }
+
+    #[test]
+    fn passes_when_every_check_succeeded_or_was_skipped() {
+        let checks = [
+            run("COMPLETED", Some("SUCCESS")),
+            run("COMPLETED", Some("SKIPPED")),
+            status("SUCCESS"),
+        ];
+        assert_eq!(rollup(&checks), Checks::Passed);
+    }
+
+    #[test]
+    fn waits_while_a_check_runs_or_none_reported() {
+        assert_eq!(rollup(&[]), Checks::Pending);
+        let checks = [run("COMPLETED", Some("SUCCESS")), run("IN_PROGRESS", None)];
+        assert_eq!(rollup(&checks), Checks::Pending);
+        assert_eq!(rollup(&[status("PENDING")]), Checks::Pending);
+    }
+
+    #[test]
+    fn fails_on_any_failed_or_cancelled_check() {
+        let checks = [run("IN_PROGRESS", None), run("COMPLETED", Some("FAILURE"))];
+        assert_eq!(rollup(&checks), Checks::Failed);
+        assert_eq!(
+            rollup(&[run("COMPLETED", Some("CANCELLED"))]),
+            Checks::Failed
+        );
+        assert_eq!(rollup(&[status("ERROR")]), Checks::Failed);
     }
 }

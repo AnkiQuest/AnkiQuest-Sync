@@ -6,12 +6,13 @@
 # AnkiQuest-Art, and the token's account bypasses the branch's ruleset. A
 # refused push is tried once more on the latest branch; refused again, the
 # commit goes to branch art-release and one pull request with auto-merge on,
-# and the job summary says so. Nothing is force-pushed. `source-watch land`
-# does this.
+# and the job summary says so. A later run merges that pull request with
+# the account's pull request bypass once its checks pass. Nothing is
+# force-pushed. `source-watch land` does this.
 #
 # Runs on the `art-released` repository_dispatch that AnkiQuest-Art's release
-# workflow sends (client payload {"tag": "art-<N>"}), daily as a fallback, and
-# on demand with an optional tag (empty: the latest release).
+# workflow sends (client payload {"tag": "art-<N>"}), every three hours as
+# a fallback, and on demand with an optional tag (empty: the latest release).
 #
 # tools/art-pin holds the logic: the latest tag, checking the pin file
 # against the release's SHA256SUMS, comparing and the pull request text.
@@ -26,7 +27,7 @@ on:
   repository_dispatch:
     types: [art-released]
   schedule:
-    - cron: "47 3 * * *"
+    - cron: "47 */3 * * *"
   workflow_dispatch:
     inputs:
       tag:
@@ -118,7 +119,7 @@ jobs:
             git clone -q --depth 1 --filter=blob:none --sparse -b "$branch" "https://github.com/$repo.git" "$dir"
             git -C "$dir" sparse-checkout set --no-cone /ankiquest-art.json
             old="$dir/ankiquest-art.json"
-            { art-pin body "$new" "$old"; echo; echo "AnkiQuest-Sync pushes pin updates to $branch directly. It opened this pull request because the push was refused; it merges by itself once its checks pass."; } > body.md
+            { art-pin body "$new" "$old"; echo; echo "AnkiQuest-Sync pushes pin updates to $branch directly. It opened this pull request because the push was refused; a later run of AnkiQuest-Sync merges it once its checks pass."; } > body.md
 
             source-watch land "$repo" art-release "$title" \
               "The pin file of AnkiQuest/AnkiQuest-Art release $TAG." \
