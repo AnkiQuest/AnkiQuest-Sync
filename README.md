@@ -102,15 +102,15 @@ and app, and new upstream backend versions. Each entry in `watched.json` has a
 |---|---|---|---|
 | `merge` | kuma3's backend `rwkv` (AnkiQuest-Android-Backend) | The `sync` job merges it like an upstream on `sync/<owner>/<repo>-<ref>`. The fork keeps its `AGENTS.md`. | The target branch records which commits have landed. |
 | `pin` | JSchoreels/fsrs-rs `main` (`fsrs` in AnkiQuest-Anki's `Cargo.toml`) | The `watch` job moves the `rev` in `Cargo.toml` to the source's head, runs `cargo update -p <package>`, pushes `sync/<owner>/<repo>-<ref>` and opens or updates one pull request, `chore(deps): bump <package> to <owner>/<repo> <commit>`. With that pull request open, it adds to its branch, so fixes pushed there stay. | The commit the fork's default branch pins. No `reviewed` field. |
-| `draft` | JSchoreels/anki `main` and kuma3's core `rwkv` | The watcher replays each eligible change with the source commit’s author on a draft branch. A maintainer ports or skips conflicts. | A merge commit carries the accepted checkpoint into the target. Closing the draft without merging stops that entry. |
+| `draft` | JSchoreels/anki `main` and kuma3's core `rwkv` | The watcher replays each eligible change with the source commit's author on a draft branch. A maintainer ports or skips conflicts. | A merge commit carries the accepted checkpoint into the target. Closing the draft without merging stops that entry. |
 | `port` | kuma3's app `rwkv`, open-spaced-repetition/fsrs-rs, and ankidroid/Anki-Android-Backend's version | The `watch` job opens or updates one issue per source with new commits or a new version. A fork with issues disabled gets its issue in AnkiQuest-Sync. | After porting or skipping a change, set `reviewed` to the source commit or version. The next run closes the issue when the source is current. |
 
 The two scheduler forks contain trained models without redistribution rights.
-Each draft replays individual source commits onto the target’s history. It
+Each draft replays individual source commits onto the target's history. It
 preserves authors, author dates, and the parents of a source merge. Only
 reviewed source areas and regular files are eligible. The donor has a separate
 object store. Before a remote blob is fetched, GitHub must identify it as text
-within that path’s size limit. Its contents are checked again before staging.
+within that path's size limit. Its contents are checked again before staging.
 The draft lists excluded directories and their counts.
 
 With `"apply": "tree"`, eligible changes apply to the target index. With
@@ -134,7 +134,7 @@ Add `--patches-only` for an external library. The command prints the filtered
 commit ID and leaves the target branch at its original revision.
 
 A `merge`, `pin` or `draft` entry closes an issue left from when it was ported.
-The full-history watched merge applies to kuma3’s backend. Every source is
+The full-history watched merge applies to kuma3's backend. Every source is
 checked even when one fails, and the job names every failed source.
 The logic is `tools/source-watch` (also the `sync` job's matrix, `source-watch
 matrix forks.json watched.json`), a Rust tool tested by the `check` workflow.
