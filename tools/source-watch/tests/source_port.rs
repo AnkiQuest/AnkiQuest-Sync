@@ -599,26 +599,102 @@ fn coauthor_trailers_keep_credit_without_copying_the_source_body() {
 }
 
 #[test]
-fn malformed_source_credit_leaves_the_target_untouched() {
+fn malformed_source_credit_is_reported_and_valid_credits_survive() {
     let f = Fixture::new("invalid-coauthor");
-    put(
-        &f.donor,
-        "rslib/src/scheduler/credit.rs",
-        "pub fn credit() {}\n",
-    );
+    let path = "rslib/src/scheduler/credit.rs";
+    put(&f.donor, path, "pub fn credit() {}\n");
+    let invalid = "Missing address @example [untrusted](example.invalid)";
+    let long_name = "Long name ".repeat(40);
     let tip = commit(
         &f.donor,
-        "source subject\n\nCo-authored-by: Missing Address",
+        &format!(
+            "source subject\n\nCo-authored-by: First <first@example.org>\nCo-authored-by: {invalid}\nCo-authored-by:\nCo-authored-by: {long_name}<other@example.org>\nCo-authored-by: Last <last@example.org>"
+        ),
     );
-    let base = success(git(&f.target, &["rev-parse", "HEAD"]));
-    let result = f.preview(&f.from, &tip, false);
-    assert!(!result.status.success());
-    assert!(String::from_utf8_lossy(&result.stdout).contains("co-author"));
-    assert_eq!(success(git(&f.target, &["rev-parse", "HEAD"])), base);
+    let next = commit(&f.donor, "next source commit");
+    let report = success(f.preview(&f.from, &next, false));
+    let head = report
+        .lines()
+        .find_map(|line| line.strip_prefix("Filtered head: "))
+        .unwrap();
+    let original = format!("{head}^^");
+    let body = success(git(&f.target, &["show", "-s", "--format=%B", &original]));
+    assert_eq!(
+        body,
+        format!(
+            "source subject\n\nCo-authored-by: First <first@example.org>\nCo-authored-by: Last <last@example.org>\nSource-Port-Commit: {tip}"
+        )
+    );
+    assert_eq!(
+        success(git(&f.target, &["show", &format!("{head}:{path}")])),
+        "pub fn credit() {}"
+    );
+    assert!(report.contains(&format!("https://github.com/owner/source/commit/{tip}")));
+    for number in [2, 3, 4] {
+        assert!(report.contains(&format!("trailer {number} ")), "{report}");
+    }
+    assert!(!report.contains(invalid) && !report.contains(&long_name));
     assert!(
-        git(&f.target, &["diff", "--cached", "--quiet"])
-            .status
-            .success()
+        success(git(
+            &f.target,
+            &["show", "-s", "--format=%B", &format!("{head}^")]
+        ))
+        .contains(&format!("Source-Port-Commit: {next}"))
+    );
+}
+
+#[test]
+fn omitted_credit_details_stay_bounded() {
+    let f = Fixture::new("many-bad-credits");
+    let bad = "Co-authored-by: Incomplete\n".repeat(300);
+    let tip = commit(
+        &f.donor,
+        &format!("source subject\n\n{bad}Co-authored-by: Last <last@example.org>"),
+    );
+    let report = success(f.preview(&f.from, &tip, false));
+    assert!(
+        report.contains("300 co-author trailers omitted"),
+        "{report}"
+    );
+    assert!(report.len() < 5000 && !report.contains("Incomplete"));
+    let head = report
+        .lines()
+        .find_map(|line| line.strip_prefix("Filtered head: "))
+        .unwrap();
+    let body = success(git(
+        &f.target,
+        &["show", "-s", "--format=%B", &format!("{head}^")],
+    ));
+    assert!(body.contains("Co-authored-by: Last <last@example.org>"));
+}
+
+#[test]
+fn oversized_credit_leaves_room_for_a_later_valid_credit() {
+    let f = Fixture::new("credit-budget");
+    let prefix = "Co-authored-by: ";
+    let suffix = " <team@example.org>\n";
+    let credit = format!(
+        "{prefix}{}{suffix}",
+        "N".repeat(255 - prefix.len() - suffix.len())
+    );
+    let first = credit.repeat(64); // 64 bytes remain in the 16 KiB commit budget.
+    let wide = format!("{prefix}{}{suffix}", "W".repeat(90));
+    let last = "Co-authored-by: Last <last@example.org>";
+    let tip = commit(&f.donor, &format!("source subject\n\n{first}{wide}{last}"));
+    let report = success(f.preview(&f.from, &tip, false));
+    let head = report
+        .lines()
+        .find_map(|line| line.strip_prefix("Filtered head: "))
+        .unwrap();
+    let body = success(git(
+        &f.target,
+        &["show", "-s", "--format=%B", &format!("{head}^")],
+    ));
+    assert_eq!(body.matches(&credit).count(), 64);
+    assert!(body.contains(last) && !body.contains(&wide));
+    assert!(
+        report.contains("trailer 65 (commit credit limit)"),
+        "{report}"
     );
 }
 
