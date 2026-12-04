@@ -2,6 +2,7 @@
 
 //! Rebuild complete fork trees without fetching donor objects into the repository that pushes.
 
+mod accepted;
 #[cfg(test)]
 mod tests;
 mod trees;
@@ -14,6 +15,8 @@ use trees::Catalogue;
 
 /// This identifies the rules that produce the permanent, filtered commit IDs.
 pub(crate) const VERSION: &str = "full-tree-v1";
+const CHANGED: &str =
+    "the recorded filtered revision changed; review the filter migration before merging";
 
 pub(crate) struct History {
     pub tip: String,
@@ -36,7 +39,9 @@ struct Commit {
 fn source_graph(
     donor: &Git<'_>,
     tip: &str,
+    from: &str,
     trusted: &BTreeSet<String>,
+    accepted: &BTreeMap<String, String>,
 ) -> Result<(Vec<Commit>, BTreeSet<String>), String> {
     let rows = donor.value(&[
         "log",
@@ -47,6 +52,11 @@ fn source_graph(
         "--",
     ])?;
     let mut needed = BTreeSet::from([tip.to_owned()]);
+    // A genuinely new official ancestor can cut off the older source revision
+    // in the tip's walk. Rebuild its accepted identity independently.
+    if accepted.contains_key(from) || !trusted.contains(from) {
+        needed.insert(from.to_owned());
+    }
     let mut frontier = BTreeSet::new();
     let mut commits = Vec::new();
     for row in rows.lines() {
@@ -55,7 +65,7 @@ fn source_graph(
         if !needed.remove(id) {
             continue;
         }
-        if trusted.contains(id) {
+        if trusted.contains(id) && !accepted.contains_key(id) {
             frontier.insert(id.to_owned());
             continue;
         }
@@ -169,7 +179,11 @@ fn rebuild(
             "excluded object {id} is already reachable in the trusted target"
         ));
     }
-    let (commits, frontier) = source_graph(donor, tip, &trusted)?;
+    let mut accepted = accepted::checkpoints(target)?;
+    if let Some(previous) = previous_filtered {
+        accepted::prior(donor, target, from, previous, &mut accepted, &trusted)?;
+    }
+    let (commits, frontier) = source_graph(donor, tip, from, &trusted, &accepted)?;
     let mut catalogue = Catalogue::new(donor, target, &trusted, exclusions);
     for commit in &commits {
         catalogue.inspect(&commit.tree, b"")?;
@@ -206,6 +220,12 @@ fn rebuild(
             Some((&writer.name, &writer.email)),
             &writer.date,
         )?;
+        if accepted
+            .get(&commit.id)
+            .is_some_and(|expected| expected != &id)
+        {
+            return Err(CHANGED.into());
+        }
         mapped.insert(commit.id.clone(), id);
     }
     let resolve = |id: &str| {
@@ -217,10 +237,7 @@ fn rebuild(
     };
     let previous = resolve(from)?;
     if previous_filtered.is_some_and(|expected| expected != previous) {
-        return Err(
-            "the recorded filtered revision changed; review the filter migration before merging"
-                .into(),
-        );
+        return Err(CHANGED.into());
     }
     let head = resolve(tip)?;
     catalogue.audit(&head)?;

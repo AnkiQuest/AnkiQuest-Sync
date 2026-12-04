@@ -106,12 +106,22 @@ impl Fixture {
     }
 
     fn preview_history(&self, from: &str, tip: &str, previous_filtered: Option<&str>) -> Output {
+        self.source_history("owner/source", from, tip, previous_filtered)
+    }
+
+    fn source_history(
+        &self,
+        source: &str,
+        from: &str,
+        tip: &str,
+        previous_filtered: Option<&str>,
+    ) -> Output {
         let mut command = Command::new(env!("CARGO_BIN_EXE_source-watch"));
         command
             .arg("preview-history")
             .arg(&self.donor)
             .arg(&self.target)
-            .args([from, tip, "owner/source"]);
+            .args([from, tip, source]);
         command.args(previous_filtered);
         command.output().unwrap()
     }
@@ -235,6 +245,203 @@ fn history_preview_keeps_both_parents_full_allowed_trees_and_a_repeatable_checkp
 }
 
 #[test]
+fn newly_merged_official_commits_preserve_both_forks_accepted_filtered_ids() {
+    let (f, common) = Fixture::shared_history("later-official");
+    put(&f.donor, "docs/release.md", "official release\n");
+    let official = commit(&f.donor, "Official release");
+    put(
+        &f.donor,
+        "rslib/src/scheduler/feature.rs",
+        "pub fn feature() {}\n",
+    );
+    // The donor's own attribution text cannot create a watcher record.
+    let desktop = commit(
+        &f.donor,
+        &format!("Scheduler work\n\nFiltered-from: {official}"),
+    );
+    let report = success(f.preview_history(&common, &desktop, None));
+    let proposed = proposed_head(&report);
+    let checkpoint = f.checkpoint(proposed);
+    let accepted = checkpoint["filtered"].as_str().unwrap();
+    success(git(&f.target, &["merge", "--ff-only", proposed]));
+
+    success(git(
+        &f.target,
+        &[
+            "-c",
+            "user.name=github-actions[bot]",
+            "-c",
+            "user.email=41898282+github-actions[bot]@users.noreply.github.com",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            &format!("Unrelated target note\n\nFiltered-from: {desktop}"),
+        ],
+    ));
+
+    // The safe original release arrives later via the independent official sync.
+    success(git(
+        &f.target,
+        &["fetch", "--quiet", f.donor.to_str().unwrap(), &official],
+    ));
+    success(git(
+        &f.target,
+        &[
+            "merge",
+            "--no-ff",
+            "-qm",
+            "Merge official release",
+            "FETCH_HEAD",
+        ],
+    ));
+    let same = success(f.preview_history(&desktop, &desktop, Some(accepted)));
+    assert_eq!(f.checkpoint(proposed_head(&same))["filtered"], accepted);
+
+    // A genuinely new official ancestor retains its original identity.
+    success(git(
+        &f.donor,
+        &["switch", "-qc", "next-official", &official],
+    ));
+    put(&f.donor, "docs/new-release.md", "next official release\n");
+    let next_official = commit(&f.donor, "Next official release");
+    success(git(
+        &f.target,
+        &[
+            "fetch",
+            "--quiet",
+            f.donor.to_str().unwrap(),
+            &next_official,
+        ],
+    ));
+    success(git(
+        &f.target,
+        &[
+            "merge",
+            "--no-ff",
+            "-qm",
+            "Merge next release",
+            "FETCH_HEAD",
+        ],
+    ));
+    success(git(&f.donor, &["switch", "-q", "upstream"]));
+    success(git(
+        &f.donor,
+        &[
+            "merge",
+            "--no-ff",
+            "-qm",
+            "Bring the official release into mobile",
+            "next-official",
+        ],
+    ));
+    let tip = success(git(&f.donor, &["rev-parse", "HEAD"]));
+    let mobile = success(f.source_history("owner/mobile", &desktop, &tip, None));
+    let head = proposed_head(&mobile);
+    let ck: serde_json::Value = serde_json::from_str(&success(git(
+        &f.target,
+        &[
+            "show",
+            &format!("{head}:.ankiquest/source-ports/history/owner/mobile.json"),
+        ],
+    )))
+    .unwrap();
+    let filtered = ck["filtered"].as_str().unwrap();
+    assert_eq!(ck["previous_filtered"], accepted);
+    assert_eq!(
+        success(git(&f.target, &["show", "-s", "--format=%P", filtered])),
+        format!("{accepted} {next_official}")
+    );
+    assert!(!git(&f.target, &["cat-file", "-e", &tip]).status.success());
+
+    // A second accepted checkpoint must retain the first range's mappings.
+    success(git(&f.target, &["merge", "--ff-only", head]));
+    put(
+        &f.donor,
+        "docs/next-scheduler.md",
+        "after the mobile acceptance\n",
+    );
+    let follow = commit(&f.donor, "Next scheduler work");
+    let again = success(f.source_history("owner/mobile", &tip, &follow, Some(filtered)));
+    let newer = proposed_head(&again);
+    let meta: serde_json::Value = serde_json::from_str(&success(git(
+        &f.target,
+        &[
+            "show",
+            &format!("{newer}:.ankiquest/source-ports/history/owner/mobile.json"),
+        ],
+    )))
+    .unwrap();
+    assert_eq!(meta["previous_filtered"], filtered);
+    assert_eq!(
+        success(git(
+            &f.target,
+            &[
+                "rev-parse",
+                &format!("{}^1^1", meta["filtered"].as_str().unwrap())
+            ]
+        )),
+        accepted
+    );
+}
+
+#[test]
+fn an_unreachable_filtered_commit_cannot_be_authorized_by_a_protected_checkpoint_file() {
+    let (f, common) = Fixture::shared_history("unreachable-accepted-history");
+    put(&f.donor, "docs/legitimate.md", "ordinary source\n");
+    let tip = commit(&f.donor, "Source revision");
+    let report = success(f.preview_history(&common, &tip, None));
+    let checkpoint = f.checkpoint(proposed_head(&report));
+    // The proposal's objects exist, but its branch has never been merged.
+    put(
+        &f.target,
+        ".ankiquest/source-ports/history/owner/source.json",
+        checkpoint.to_string(),
+    );
+    let base = commit(&f.target, "Metadata alone");
+    let failed = f.source_history("owner/mobile", &common, &tip, None);
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stdout).contains("not reachable"));
+    assert_eq!(success(git(&f.target, &["rev-parse", "HEAD"])), base);
+}
+
+#[test]
+fn accepted_checkpoint_endpoints_must_match_their_commits_and_previous_receipt() {
+    let (f, common) = Fixture::shared_history("accepted-endpoints");
+    put(&f.donor, "docs/first.md", "first source revision\n");
+    let first = commit(&f.donor, "First source revision");
+    let first_report = success(f.preview_history(&common, &first, None));
+    let first_head = proposed_head(&first_report);
+    let first_checkpoint = f.checkpoint(first_head);
+    success(git(&f.target, &["merge", "--ff-only", first_head]));
+
+    put(&f.donor, "docs/second.md", "second source revision\n");
+    let second = commit(&f.donor, "Second source revision");
+    let report = success(f.preview_history(&first, &second, first_checkpoint["filtered"].as_str()));
+    let head = proposed_head(&report);
+    let mut checkpoint = f.checkpoint(head);
+    success(git(&f.target, &["merge", "--ff-only", head]));
+
+    let path = ".ankiquest/source-ports/history/owner/source.json";
+    checkpoint["from"] = serde_json::json!(common);
+    put(&f.target, path, checkpoint.to_string());
+    commit(
+        &f.target,
+        "Record a reachable commit under the wrong source ID",
+    );
+    let mismatched = f.source_history("owner/mobile", &first, &second, None);
+    assert!(!mismatched.status.success());
+    assert!(String::from_utf8_lossy(&mismatched.stdout).contains("wrong source revision"));
+
+    // Both endpoints now exist, but the prior accepted receipt ended at first.
+    checkpoint["previous_filtered"] = serde_json::json!(common);
+    put(&f.target, path, checkpoint.to_string());
+    commit(&f.target, "Record an inconsistent previous checkpoint");
+    let broken_chain = f.source_history("owner/mobile", &first, &second, None);
+    assert!(!broken_chain.status.success());
+    assert!(String::from_utf8_lossy(&broken_chain.stdout).contains("different baseline"));
+}
+
+#[test]
 fn history_conflicts_keep_the_source_side_until_a_human_resolves_them() {
     let (f, common) = Fixture::shared_history("history-conflict");
     let path = "rslib/src/scheduler/conflict.rs";
@@ -313,7 +520,10 @@ fn history_preview_identifies_workflows_on_the_actual_clean_merge() {
 fn history_previews_leave_other_sources_checkpoints_owned_by_the_target() {
     let (f, common) = Fixture::shared_history("history-owned-checkpoints");
     let marker = ".ankiquest/source-ports/history/other/source.json";
-    put(&f.target, marker, "the current reviewed checkpoint\n");
+    let reviewed = serde_json::json!({"source":"other/source","filter":"full-tree-v1",
+        "from":common,"to":common,"base":common,"previous_filtered":common,"filtered":common})
+    .to_string();
+    put(&f.target, marker, &reviewed);
     let target_head = commit(&f.target, "review an independent source");
     put(&f.donor, marker, "an independently changed checkpoint\n");
     let donor_head = commit(&f.donor, "source edits shared watcher metadata");
@@ -326,7 +536,7 @@ fn history_previews_leave_other_sources_checkpoints_owned_by_the_target() {
     assert_eq!(success(git(&f.target, &["rev-parse", "HEAD"])), target_head);
     assert_eq!(
         success(git(&f.target, &["show", &format!("HEAD:{marker}")])),
-        "the current reviewed checkpoint"
+        reviewed
     );
 }
 
