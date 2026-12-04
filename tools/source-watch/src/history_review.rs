@@ -8,10 +8,17 @@ use crate::workflow_review;
 use crate::workspace::Git;
 
 pub(crate) struct Revision<'a> {
+    /// The saved proposal base on recovery. It may precede the current protected head.
     pub base: &'a str,
+    pub protected: &'a str,
     pub from: &'a str,
     pub tip: &'a str,
     pub previous_filtered: Option<&'a str>,
+}
+
+pub(crate) struct HistoryProposal {
+    pub branch: Proposal,
+    pub workflows: Option<workflow_review::WorkflowChange>,
 }
 
 pub(crate) fn prepare(
@@ -19,10 +26,13 @@ pub(crate) fn prepare(
     target: &Git<'_>,
     revision: &Revision<'_>,
     filter: &Filter<'_>,
-) -> Result<Proposal, String> {
+) -> Result<HistoryProposal, String> {
     source_port::validate(filter.source, revision.from, revision.tip)?;
     let base = revision.base;
-    if !source_port::revision(base) || target.value(&["rev-parse", "HEAD"])? != base {
+    if !source_port::revision(base)
+        || !source_port::revision(revision.protected)
+        || target.value(&["rev-parse", "HEAD"])? != base
+    {
         return Err("target checkout differs from the verified default branch".into());
     }
     let history = history::filter(
@@ -150,14 +160,28 @@ pub(crate) fn prepare(
         reused = history.reused,
         omitted = history.omitted,
     );
-    if let Some(workflows) = workflow_review::compare(target, base, &head)? {
-        let (_, paths) = display_paths(workflows.paths.iter().map(Vec::as_slice));
+    // A recovered branch keeps its original head. Review the workflows it would
+    // publish against what the destination trusts today.
+    let workflows = workflow_review::compare(target, revision.protected, &head)?;
+    if let Some(change) = &workflows {
         body.push_str(&format!(
-            "\n\nThe proposed branch changes these GitHub workflows. The two Git tree IDs cover the complete workflow directories.\n\nTarget workflows `{}`  \nProposed workflows `{}`\n{}",
-            workflows.base, workflows.proposed, paths
+            "\n\nThe proposed branch changes these GitHub workflows compared with `{}`.\n\n{}",
+            revision.protected,
+            workflow_details(change)
         ));
     }
-    Ok(Proposal { head, body })
+    Ok(HistoryProposal {
+        branch: Proposal { head, body },
+        workflows,
+    })
+}
+
+pub(crate) fn workflow_details(change: &workflow_review::WorkflowChange) -> String {
+    let (_, paths) = display_paths(change.paths.iter().map(Vec::as_slice));
+    format!(
+        "Target workflows `{}`  \nProposed workflows `{}`\n{}",
+        change.base, change.proposed, paths
+    )
 }
 
 /// Display the name list that precedes Git's own commentary without allowing

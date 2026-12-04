@@ -296,7 +296,7 @@ mod tests {
             _: &dyn crate::github::GitHub,
             _: &crate::watched::Entry,
             _: &crate::history_review::Revision<'_>,
-        ) -> Result<crate::source_port::Proposal, String> {
+        ) -> Result<crate::history_review::HistoryProposal, String> {
             unreachable!()
         }
         fn source_port(

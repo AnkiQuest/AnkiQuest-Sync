@@ -7,7 +7,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use crate::history_review::{self, Revision};
+use crate::history_review::{self, HistoryProposal, Revision};
 use crate::source_port::{self, Proposal};
 use crate::watched::{Apply, Entry};
 
@@ -37,7 +37,7 @@ pub trait Workspace {
         gh: &dyn crate::github::GitHub,
         entry: &Entry,
         revision: &Revision<'_>,
-    ) -> Result<Proposal, String>;
+    ) -> Result<HistoryProposal, String>;
 
     fn source_head(&self, branch: &str) -> Result<Option<String>, String>;
     fn checkout_commit(&self, sha: &str) -> Result<(), String>;
@@ -331,7 +331,7 @@ impl Workspace for Checkout {
         gh: &dyn crate::github::GitHub,
         entry: &Entry,
         revision: &Revision<'_>,
-    ) -> Result<Proposal, String> {
+    ) -> Result<HistoryProposal, String> {
         let target = Git::new(&self.dir, Role::Target);
         if !source_port::revision(revision.base) {
             return Err("invalid protected target revision".into());

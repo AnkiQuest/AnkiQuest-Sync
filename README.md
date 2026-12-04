@@ -156,8 +156,35 @@ commits. A reconstructed commit also records its source in its
 changed paths and both complete workflow directory IDs. It compares the
 actual proposed branch with the protected target. A conflicting draft can
 inherit an older source workflow even if the latest source change only
-edits scheduler code. Review those differences before publishing because
-pushing a branch can start its eligible workflows.
+edits scheduler code.
+
+### Reviewing workflow changes before a push
+
+When the proposed branch has the same `.github/workflows` tree as the
+target's current default branch, the watcher opens the draft automatically.
+When the trees differ, it holds that source before pushing or opening the
+draft. Other sources continue. GitHub can run workflows on a branch push.
+
+1. Read the watch job summary for the changed paths, both workflow tree
+   IDs and the exact revisions. Run `preview-history` with that source
+   range and proposal base. In the target checkout, inspect
+   `git diff --no-ext-diff --no-textconv --no-renames <protected-commit> <proposed-commit> -- .github/workflows`.
+   For a conflict, this compares the source side that would be pushed.
+   The value `absent` means the workflow directory is missing.
+2. Open a PR in AnkiQuest-Sync that writes the JSON record from the summary
+   to `workflow-reviews/<target-owner>/<target-repo>/<source-owner>/<source-repo>.json`.
+   Include the workflow diff for the reviewer. The record names both repositories
+   and the exact old and new workflow trees.
+3. A different maintainer with write access reviews the workflow diff and
+   approves the record PR's final commit. Merge the PR into Sync's default
+   branch and rerun **Sync forks with upstream**, or wait for the next run.
+   The job checks GitHub's review and the record on both the approved commit
+   and the current default branch. A direct edit or a dismissed approval
+   leaves the source waiting.
+
+A change to either workflow tree needs a new review. An interrupted run
+checks the current target before opening a draft from an existing branch.
+A manual dispatch uses the watcher from Sync's default branch.
 
 A `merge`, `pin`, `draft` or `history` entry closes an issue left from when it was ported.
 The full-history watched merge applies to kuma3's backend. Every source is

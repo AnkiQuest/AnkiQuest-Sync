@@ -7,6 +7,7 @@ use std::process::Command;
 use serde::Deserialize;
 
 use crate::land::Checks;
+use crate::workflow_review::ReviewedPull;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Issue {
@@ -98,6 +99,8 @@ pub trait GitHub {
     fn open_pull(&self, repo: &str, branch: &str) -> Result<Option<Pull>, String>;
     fn previous_pull(&self, repo: &str, branch: &str) -> Result<Option<DraftPull>, String>;
     fn optional_file(&self, repo: &str, path: &str, rev: &str) -> Result<Option<String>, String>;
+    /// Pull requests associated with the last change to this path on the given commit.
+    fn file_pulls(&self, repo: &str, rev: &str, path: &str) -> Result<Vec<ReviewedPull>, String>;
     fn blob_metadata(&self, repo: &str, ids: &[&str]) -> Result<Vec<BlobMetadata>, String>;
     fn is_ancestor(&self, repo: &str, older: &str, newer: &str) -> Result<bool, String>;
     /// Opens a pull request and returns its URL.
@@ -315,6 +318,31 @@ impl GitHub for Gh {
             Err(error) if error.ends_with("(HTTP 404)") => Ok(None),
             Err(error) => Err(error),
         }
+    }
+
+    fn file_pulls(&self, repo: &str, rev: &str, path: &str) -> Result<Vec<ReviewedPull>, String> {
+        let (owner, name) = repo
+            .split_once('/')
+            .ok_or("invalid workflow review repository")?;
+        let data = self.api(
+            repo,
+            &[
+                "graphql",
+                "-f",
+                &format!("query={}", include_str!("workflow_reviews.graphql")),
+                "-f",
+                &format!("owner={owner}"),
+                "-f",
+                &format!("name={name}"),
+                "-f",
+                &format!("oid={rev}"),
+                "-f",
+                &format!("path={path}"),
+                "--jq",
+                ".data.repository.object.history.nodes[0].associatedPullRequests.nodes // []",
+            ],
+        )?;
+        serde_json::from_str(&data).map_err(|e| format!("invalid workflow review response: {e}"))
     }
 
     fn blob_metadata(&self, repo: &str, ids: &[&str]) -> Result<Vec<BlobMetadata>, String> {

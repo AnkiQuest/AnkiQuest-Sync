@@ -162,11 +162,12 @@ fn preview_history(
     };
     let revision = history_review::Revision {
         base: &base,
+        protected: &base,
         from,
         tip,
         previous_filtered,
     };
-    let proposal = history_review::prepare(&donor, &target, &revision, &filter)?;
+    let proposal = history_review::prepare(&donor, &target, &revision, &filter)?.branch;
     println!("{}\nProposed head: {}", proposal.body, proposal.head);
     Ok(())
 }

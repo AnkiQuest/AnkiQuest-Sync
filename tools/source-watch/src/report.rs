@@ -16,10 +16,11 @@
 use crate::checkpoint::Checkpoint;
 use crate::checkpoint::HistoryCheckpoint;
 use crate::github::{DraftState, GitHub, Issue, LISTED_COMMITS, NewPull, short};
-use crate::history_review::Revision;
+use crate::history_review::{HistoryProposal, Revision, workflow_details};
 use crate::pin::{self, Bump};
 use crate::source_port;
 use crate::watched::{Apply, Entry, Kind, Mode, property};
+use crate::workflow_review::Review;
 use crate::workspace::{Push, Workspace};
 
 /// Where an entry's issue lives.
@@ -90,6 +91,41 @@ impl<G: GitHub, W: Workspace> Watch<'_, G, W> {
             .optional_file(&entry.target, &HistoryCheckpoint::path(source), rev)?
             .map(|text| HistoryCheckpoint::read(source, &text))
             .transpose()
+    }
+
+    fn workflow_hold(
+        &self,
+        entry: &Entry,
+        revision: &Revision<'_>,
+        proposal: &HistoryProposal,
+    ) -> Result<Option<String>, String> {
+        let Some(change) = &proposal.workflows else {
+            return Ok(None);
+        };
+        // Verify the independent approval in Sync before publishing to the target.
+        let sync_base = self.gh.default_branch(self.fallback)?;
+        let review = Review::new(entry, change);
+        if review.approved(self.gh, self.fallback, &sync_base)? {
+            return Ok(None);
+        }
+        let path = review.path();
+        let record = review.json();
+        let previous = revision.previous_filtered.unwrap_or("none");
+        Ok(Some(format!(
+            "{}: waiting for workflow review before publishing to `{}`.\n\n\
+             Preview the source range `{}` to `{}` on proposal base `{}` (previous filtered tip `{previous}`). \
+             Compare protected commit `{}` with proposed commit `{}`.\n\n{}\n\n\
+             Put this record in `{path}` in a PR to `{}/{sync_base}`. Have another maintainer review the workflow diff and approve that PR's final commit. Merge it and rerun the watcher.\n\n```json\n{record}\n```",
+            entry.label(),
+            entry.target,
+            revision.from,
+            revision.tip,
+            revision.base,
+            revision.protected,
+            proposal.branch.head,
+            workflow_details(change),
+            self.fallback
+        )))
     }
 
     fn history(
@@ -196,36 +232,51 @@ impl<G: GitHub, W: Workspace> Watch<'_, G, W> {
             base: saved
                 .as_ref()
                 .map_or(base_head.as_str(), |c| c.base.as_str()),
+            protected: &base_head,
             from,
             tip: saved.as_ref().map_or(tip.as_str(), |c| c.to.as_str()),
             previous_filtered: previous,
         };
         let proposal = self.work.source_history(self.gh, entry, &revision)?;
-        if self.gh.commit(&entry.target, &base)? != base_head {
+        if existing
+            .as_ref()
+            .is_some_and(|sha| sha != &proposal.branch.head)
+        {
             return Err(
-                "target default branch moved during filtering; retry on the current target".into(),
+                "existing branch differs from the verified filtered history; review it manually"
+                    .into(),
             );
         }
+        let hold = self.workflow_hold(entry, &revision, &proposal)?;
         let latest = self.current(entry)?;
         if latest != tip && !self.gh.is_ancestor(&entry.source, &tip, &latest)? {
             return Err(
                 "source history was replaced during filtering; manual review required".into(),
             );
         }
-        match existing {
-            Some(sha) if sha != proposal.head => return Err(
-                "existing branch differs from the verified filtered history; review it manually"
-                    .into(),
-            ),
-            Some(_) => (),
-            None => self.work.push(&branch, "", Push::Source(proposal.head))?,
+        if self.gh.commit(&entry.target, &base)? != base_head {
+            return Err(
+                "target default branch moved during filtering; retry on the current target".into(),
+            );
+        }
+        if let Some(message) = hold {
+            return Ok(message);
+        }
+        if self.work.source_head(&branch)? != existing {
+            return Err(
+                "history branch changed during verification; retry with its current head".into(),
+            );
+        }
+        if existing.is_none() {
+            self.work
+                .push(&branch, "", Push::Source(proposal.branch.head))?;
         }
         let new = NewPull {
             draft: true,
             base,
             head: branch,
             title: format!("chore(sync): review filtered history from {}", entry.source),
-            body: proposal.body,
+            body: proposal.branch.body,
         };
         let url = self.gh.create_pull(&entry.target, &new)?;
         self.close(entry, &self.issues(entry)?, &format!("Moved to {url}."))?;
@@ -609,6 +660,7 @@ mod tests {
     #[derive(Default)]
     struct Fake {
         heads: HashMap<String, String>,
+        changing_heads: RefCell<HashMap<String, std::collections::VecDeque<String>>>,
         files: HashMap<String, String>,
         no_issues: HashSet<String>,
         broken: HashSet<String>,
@@ -616,6 +668,7 @@ mod tests {
         pulls: RefCell<HashMap<String, Pull>>,
         drafts: HashMap<String, DraftPull>,
         markers: HashMap<String, String>,
+        file_pulls: HashMap<String, Vec<crate::workflow_review::ReviewedPull>>,
         diverged: bool,
         unrelated: HashSet<(String, String, String)>,
         writes: RefCell<Vec<String>>,
@@ -656,7 +709,23 @@ mod tests {
             rev: &str,
         ) -> Result<Option<String>, String> {
             self.check(repo)?;
-            Ok(self.markers.get(&format!("{rev}:{path}")).cloned())
+            Ok(self
+                .files
+                .get(&format!("{repo}@{rev}:{path}"))
+                .or_else(|| self.markers.get(&format!("{rev}:{path}")))
+                .cloned())
+        }
+        fn file_pulls(
+            &self,
+            repo: &str,
+            rev: &str,
+            path: &str,
+        ) -> Result<Vec<crate::workflow_review::ReviewedPull>, String> {
+            Ok(self
+                .file_pulls
+                .get(&format!("{repo}@{rev}:{path}"))
+                .cloned()
+                .unwrap_or_default())
         }
         fn previous_pull(&self, repo: &str, branch: &str) -> Result<Option<DraftPull>, String> {
             self.check(repo)?;
@@ -664,11 +733,16 @@ mod tests {
         }
         fn commit(&self, repo: &str, rev: &str) -> Result<String, String> {
             self.check(repo)?;
-            Ok(self
-                .heads
-                .get(&format!("{repo}@{rev}"))
-                .cloned()
-                .unwrap_or_default())
+            let key = format!("{repo}@{rev}");
+            if let Some(head) = self
+                .changing_heads
+                .borrow_mut()
+                .get_mut(&key)
+                .and_then(|heads| heads.pop_front())
+            {
+                return Ok(head);
+            }
+            Ok(self.heads.get(&key).cloned().unwrap_or_default())
         }
 
         fn file(&self, repo: &str, path: &str, _rev: &str) -> Result<String, String> {
@@ -799,6 +873,8 @@ mod tests {
         /// The Cargo.toml every checkout starts with.
         manifest: String,
         existing_head: Option<String>,
+        changing_branch: RefCell<std::collections::VecDeque<Option<String>>>,
+        workflows: HashMap<String, crate::workflow_review::WorkflowChange>,
         log: RefCell<Vec<String>>,
     }
 
@@ -814,7 +890,7 @@ mod tests {
             _: &dyn GitHub,
             entry: &Entry,
             revision: &Revision<'_>,
-        ) -> Result<Proposal, String> {
+        ) -> Result<HistoryProposal, String> {
             self.log.borrow_mut().push(format!(
                 "history {} {} {} {} {:?}",
                 entry.source,
@@ -823,13 +899,20 @@ mod tests {
                 revision.tip,
                 revision.previous_filtered
             ));
-            Ok(Proposal {
-                head: "e".repeat(40),
-                body: "Complete filtered history ready for review".into(),
+            Ok(HistoryProposal {
+                branch: Proposal {
+                    head: "e".repeat(40),
+                    body: "Complete filtered history ready for review".into(),
+                },
+                workflows: self.workflows.get(revision.protected).cloned(),
             })
         }
         fn source_head(&self, _: &str) -> Result<Option<String>, String> {
-            Ok(self.existing_head.clone())
+            Ok(self
+                .changing_branch
+                .borrow_mut()
+                .pop_front()
+                .unwrap_or_else(|| self.existing_head.clone()))
         }
         fn checkout_commit(&self, _: &str) -> Result<(), String> {
             unreachable!()
@@ -935,6 +1018,237 @@ mod tests {
         let path = HistoryCheckpoint::path(&checkpoint.source);
         gh.markers
             .insert(format!("{head}:{path}"), checkpoint.json().unwrap());
+    }
+
+    const REVIEW_PATH: &str = "workflow-reviews/AnkiQuest/AnkiQuest-Anki/owner/source.json";
+
+    fn workflow_case() -> (Fake, Work) {
+        let mut gh = Fake::default();
+        gh.heads.insert(format!("{ANKI}@master"), "d".repeat(40));
+        gh.heads.insert(format!("{SYNC}@master"), "5".repeat(40));
+        gh.heads.insert("owner/source@main".into(), NEW.into());
+        let work = Work {
+            workflows: HashMap::from([(
+                "d".repeat(40),
+                crate::workflow_review::WorkflowChange {
+                    base: "absent".into(),
+                    proposed: "a".repeat(40),
+                    paths: vec![b".github/workflows/check.yml".to_vec()],
+                },
+            )]),
+            ..Work::default()
+        };
+        (gh, work)
+    }
+
+    fn tested_record() -> String {
+        serde_json::json!({"source":"owner/source","target":ANKI,"base":"absent","proposed":"a".repeat(40)}).to_string()
+    }
+
+    fn approve_workflows(gh: &mut Fake) {
+        let sync_tip = "5".repeat(40);
+        let approved = "6".repeat(40);
+        for rev in [&sync_tip, &approved] {
+            gh.files
+                .insert(format!("{SYNC}@{rev}:{REVIEW_PATH}"), tested_record());
+        }
+        gh.file_pulls.insert(
+            format!("{SYNC}@{sync_tip}:{REVIEW_PATH}"),
+            vec![serde_json::from_value(approval_evidence()).unwrap()],
+        );
+    }
+
+    fn approval_evidence() -> serde_json::Value {
+        let approved = "6".repeat(40);
+        serde_json::json!({
+            "repository": {"nameWithOwner": SYNC}, "baseRefName": "master", "merged": true,
+            "headRefOid": approved, "author": {"__typename":"User","login":"author"},
+            "mergeCommit":{"parents":{"nodes":[{"oid":"7".repeat(40)}]}},
+            "latestOpinionatedReviews":{"pageInfo":{"hasNextPage":false},"nodes":[
+                {"state":"APPROVED","author":{"__typename":"User","login":"reviewer"},"commit":{"oid":approved}}
+            ]}
+        })
+    }
+
+    #[test]
+    fn only_an_independent_approval_on_the_final_head_counts() {
+        use serde_json::json;
+        for (field, value) in [
+            ("/repository/nameWithOwner", json!("owner/source")),
+            ("/baseRefName", json!("feature")),
+            ("/merged", json!(false)),
+            ("/mergeCommit", json!(null)),
+            ("/author", json!(null)),
+            (
+                "/latestOpinionatedReviews/nodes/0/author/login",
+                json!("AUTHOR"),
+            ),
+            (
+                "/latestOpinionatedReviews/nodes/0/author/__typename",
+                json!("Bot"),
+            ),
+            (
+                "/latestOpinionatedReviews/nodes/0/state",
+                json!("DISMISSED"),
+            ),
+            (
+                "/latestOpinionatedReviews/nodes/0/state",
+                json!("CHANGES_REQUESTED"),
+            ),
+            ("/latestOpinionatedReviews/nodes/0/commit/oid", json!(OLD)),
+            (
+                "/latestOpinionatedReviews/pageInfo/hasNextPage",
+                json!(true),
+            ),
+        ] {
+            let (mut gh, work) = workflow_case();
+            approve_workflows(&mut gh);
+            let mut evidence = approval_evidence();
+            *evidence.pointer_mut(field).unwrap() = value;
+            *gh.file_pulls.values_mut().next().unwrap() =
+                vec![serde_json::from_value(evidence).unwrap()];
+            let outcome = run(&gh, &work, SYNC, &[history_entry(OLD)]);
+            assert!(
+                outcome.lines[0].contains("waiting for workflow review"),
+                "{field}: {outcome:?}"
+            );
+            assert!(gh.writes().is_empty());
+            assert!(!work.log().iter().any(|l| l.starts_with("push ")));
+        }
+    }
+
+    #[test]
+    fn workflow_review_precedes_the_history_push_and_draft() {
+        let (gh, work) = workflow_case();
+        let result = run(&gh, &work, SYNC, &[history_entry(OLD)]);
+        assert!(
+            !work.log().iter().any(|line| line.starts_with("push ")),
+            "a workflow branch was pushed before review: {:?}",
+            work.log()
+        );
+        assert!(gh.writes().is_empty());
+        assert!(result.failures.is_empty(), "{:?}", result.failures);
+        assert!(result.lines[0].contains("waiting for workflow review"));
+        assert!(result.lines[0].contains(".github/workflows/check.yml"));
+        assert!(result.lines[0].contains(REVIEW_PATH));
+        assert!(result.lines[0].contains(&"d".repeat(40)));
+        assert!(result.lines[0].contains(&"e".repeat(40)));
+    }
+
+    #[test]
+    fn held_workflows_leave_other_drafts_automatic() {
+        let (mut gh, work) = workflow_case();
+        gh.heads.insert(format!("{ANDROID}@master"), "b".repeat(40));
+        gh.heads.insert("owner/mobile@main".into(), NEW.into());
+        let ordinary = Entry {
+            source: "owner/mobile".into(),
+            target: ANDROID.into(),
+            ..history_entry(OLD)
+        };
+        let result = run(&gh, &work, SYNC, &[history_entry(OLD), ordinary]);
+        assert!(result.failures.is_empty(), "{:?}", result.failures);
+        assert!(result.lines[0].contains("waiting for workflow review"));
+        assert!(result.lines[1].contains("filtered history draft"));
+        assert_eq!(gh.writes().len(), 1);
+        assert!(gh.writes()[0].contains("source-history/owner/mobile-bootstrap"));
+    }
+
+    #[test]
+    fn only_a_reviewed_transition_can_publish() {
+        let (mut gh, work) = workflow_case();
+        let entries = [history_entry(OLD)];
+        let live = format!("{SYNC}@{}:{REVIEW_PATH}", "5".repeat(40));
+        let head = format!("{SYNC}@{}:{REVIEW_PATH}", "6".repeat(40));
+        let parent = format!("{SYNC}@{}:{REVIEW_PATH}", "7".repeat(40));
+        let assert_held = |gh: &Fake| {
+            let result = run(gh, &work, SYNC, &entries);
+            assert!(result.failures.is_empty(), "{:?}", result.failures);
+            assert!(result.lines[0].contains("waiting for workflow review"));
+            assert!(gh.writes().is_empty());
+            assert!(!work.log().iter().any(|line| line.starts_with("push ")));
+        };
+        // A direct edit of the default branch has no independent approval.
+        gh.files.insert(live.clone(), tested_record());
+        assert_held(&gh);
+        approve_workflows(&mut gh);
+        // A different record at the reviewed head, or one already present before
+        // the merge, cannot make an unreviewed decision on the default branch valid.
+        gh.files.insert(head.clone(), "{}".into());
+        assert_held(&gh);
+        gh.files.insert(head, tested_record());
+        gh.files
+            .insert(parent.clone(), format!("  {}\n", tested_record()));
+        assert_held(&gh);
+        gh.files.remove(&parent);
+
+        for (field, wrong) in [
+            ("source", "owner/other"),
+            ("target", ANDROID),
+            ("base", OLD),
+            ("proposed", NEW),
+            ("proposed", "*"),
+        ] {
+            let mut other: serde_json::Value = serde_json::from_str(&tested_record()).unwrap();
+            other[field] = wrong.into();
+            gh.files.insert(live.clone(), other.to_string());
+            assert_held(&gh);
+        }
+        // Even a byte-identical donor-side record has no authority.
+        gh.files.remove(&live);
+        gh.files
+            .insert(format!("owner/source@{NEW}:{REVIEW_PATH}"), tested_record());
+        assert_held(&gh);
+        gh.files.insert(live, tested_record());
+        let passed = run(&gh, &work, SYNC, &entries);
+        assert!(passed.failures.is_empty(), "{:?}", passed.failures);
+        assert!(passed.lines[0].contains("filtered history draft"));
+        assert_eq!(
+            work.log().iter().filter(|l| l.starts_with("push ")).count(),
+            1
+        );
+        assert_eq!(gh.writes().len(), 1);
+    }
+
+    #[test]
+    fn recovered_workflows_use_todays_target_before_opening_a_draft() {
+        let (mut gh, mut work) = workflow_case();
+        let head = "e".repeat(40);
+        work.existing_head = Some(head.clone());
+        // The orphan was prepared on an older target, whose workflows would have
+        // matched. Only today's target (d...) has the difference in this checkout.
+        set_history_marker(&mut gh, &head, &history_marker(&"c".repeat(40), OLD, NEW));
+        let entries = [history_entry(OLD)];
+        let blocked = run(&gh, &work, SYNC, &entries);
+        assert!(blocked.lines[0].contains("waiting for workflow review"));
+        assert!(blocked.lines[0].contains(&"c".repeat(40)));
+        assert!(blocked.lines[0].contains(&"d".repeat(40)));
+        assert!(gh.writes().is_empty());
+        approve_workflows(&mut gh);
+        work.changing_branch
+            .get_mut()
+            .extend([Some(head.clone()), Some("4".repeat(40))]);
+        let moved = run(&gh, &work, SYNC, &entries);
+        assert!(moved.failures[0].1.contains("branch changed"));
+        assert!(gh.writes().is_empty());
+        assert!(run(&gh, &work, SYNC, &entries).lines[0].contains("filtered history draft"));
+        assert_eq!(gh.writes().len(), 1);
+        assert!(!work.log().iter().any(|l| l.starts_with("push ")));
+    }
+
+    #[test]
+    fn moved_target_or_review_record_cannot_publish() {
+        for (repo, original) in [(SYNC, "5"), (ANKI, "d")] {
+            let (mut gh, work) = workflow_case();
+            approve_workflows(&mut gh);
+            gh.changing_heads.get_mut().insert(
+                format!("{repo}@master"),
+                [original.repeat(40), "9".repeat(40)].into(),
+            );
+            let result = run(&gh, &work, SYNC, &[history_entry(OLD)]);
+            assert_eq!(result.failures.len(), 1, "{result:?}");
+            assert!(gh.writes().is_empty());
+            assert!(!work.log().iter().any(|l| l.starts_with("push ")));
+        }
     }
 
     #[test]

@@ -1,0 +1,26 @@
+query WorkflowReviews($owner: String!, $name: String!, $oid: GitObjectID!, $path: String!) {
+  repository(owner: $owner, name: $name) {
+    object(oid: $oid) {
+      ... on Commit {
+        history(first: 1, path: $path) {
+          nodes {
+            associatedPullRequests(first: 100) {
+              nodes {
+                repository { nameWithOwner }
+                baseRefName
+                headRefOid
+                merged
+                author { __typename login }
+                mergeCommit { parents(first: 1) { nodes { oid } } }
+                latestOpinionatedReviews(first: 100, writersOnly: true) {
+                  pageInfo { hasNextPage }
+                  nodes { author { __typename login } state commit { oid } }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

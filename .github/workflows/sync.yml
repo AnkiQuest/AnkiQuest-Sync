@@ -228,10 +228,13 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+      pull-requests: read # check the approval on a workflow review record
       issues: write # issues for targets with issues disabled go here
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # A manual dispatch also runs the reviewed watcher and source list.
+          ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
 
       - name: Build source-watch
