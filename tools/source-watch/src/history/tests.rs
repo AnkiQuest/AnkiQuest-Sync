@@ -319,6 +319,93 @@ fn unseen_binary_in_a_deleted_historical_file_stops_publication() {
 }
 
 #[test]
+fn a_previous_raw_mapping_never_bypasses_changed_exclusions() {
+    use crate::checkpoint::HistoryCheckpoint;
+    let f = Repos::new("durable-exclusion-change");
+    f.file(
+        "docs/known.txt",
+        b"ordinary content used as an exclusion fixture\n",
+    );
+    let raw = f.commit("Proposed contents");
+    let oid = git(&f.donor, &["rev-parse", "HEAD:docs/known.txt"]);
+    let old = BTreeSet::from([oid]);
+    let filtered = f
+        .build(&f.base, &raw, None, &old, "owner/source")
+        .unwrap()
+        .tip;
+    git(&f.target, &["merge", "--ff-only", &filtered]);
+    let ck = HistoryCheckpoint {
+        source: "owner/source".into(),
+        filter: VERSION.into(),
+        from: f.base.clone(),
+        to: raw.clone(),
+        base: f.base.clone(),
+        previous_filtered: f.base.clone(),
+        filtered: filtered.clone(),
+    };
+    let marker = f.target.join(HistoryCheckpoint::path(&ck.source));
+    fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    fs::write(&marker, ck.json().unwrap()).unwrap();
+    git(&f.target, &["add", "-A"]);
+    git(
+        &f.target,
+        &["commit", "-qm", "Accept the first filtered checkpoint"],
+    );
+    assert!(
+        f.build(&raw, &raw, Some(&filtered), &old, "owner/source")
+            .unwrap()
+            .already_merged
+    );
+    let err = f
+        .build(
+            &raw,
+            &raw,
+            Some(&filtered),
+            &BTreeSet::new(),
+            "owner/source",
+        )
+        .err()
+        .unwrap();
+    assert!(err.contains("recorded filtered revision changed"), "{err}");
+    let err = f
+        .build(&raw, &raw, None, &BTreeSet::new(), "owner/mobile")
+        .err()
+        .unwrap();
+    assert!(err.contains("recorded filtered revision changed"), "{err}");
+}
+
+#[test]
+fn a_manual_receipt_keeps_parent_identity_across_a_later_official_merge() {
+    let f = Repos::new("durable-manual-receipt");
+    f.file("docs/official.md", b"official\n");
+    let upstream = f.commit("Next official Anki release");
+    f.file("qt/addition.py", b"value = 7\n");
+    let raw = f.commit("Scheduler adds a feature");
+    let none = BTreeSet::new();
+    let first = f.build(&f.base, &raw, None, &none, "owner/test").unwrap();
+    git(&f.target, &["merge", "--ff-only", &first.tip]);
+    git(
+        &f.target,
+        &["fetch", "-q", f.donor.to_str().unwrap(), &upstream],
+    );
+    git(
+        &f.target,
+        &[
+            "merge",
+            "--no-ff",
+            "-qm",
+            "Accept official Anki",
+            "FETCH_HEAD",
+        ],
+    );
+    let again = f
+        .build(&raw, &raw, Some(&first.tip), &none, "owner/test")
+        .unwrap();
+    assert_eq!(again.tip, first.tip);
+    assert!(again.already_merged);
+}
+
+#[test]
 fn short_weight_json_and_unrecognized_model_files_are_refused() {
     let f = Repos::new("short-data");
     f.file(
