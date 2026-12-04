@@ -99,6 +99,56 @@ impl Drop for Repos {
 }
 
 #[test]
+fn audit_recognizes_blobs_anywhere_in_the_protected_history() {
+    let f = Repos::new("trusted-range-objects");
+    let protected = f.target.join("old-name.ftl");
+    let translation = "test-message = Translation\n";
+    fs::write(&protected, translation).unwrap();
+    git(&f.target, &["add", "--", "old-name.ftl"]);
+    git(
+        &f.target,
+        &["commit", "-qm", "Earlier protected translation"],
+    );
+    let blob = git(&f.target, &["rev-parse", "HEAD:old-name.ftl"]);
+    git(&f.target, &["rm", "-q", "--", "old-name.ftl"]);
+    git(
+        &f.target,
+        &["commit", "-qm", "Retire the protected filename"],
+    );
+
+    f.file("core/message.ftl", translation.as_bytes());
+    let source = f.commit("Use the existing translation in a source commit");
+    let history = f
+        .build(&f.base, &source, None, &BTreeSet::new(), "owner/test")
+        .unwrap();
+    assert_eq!(
+        git(
+            &f.target,
+            &["rev-parse", &format!("{}:core/message.ftl", history.tip)]
+        ),
+        blob
+    );
+}
+
+#[test]
+fn audit_rejects_an_unchecked_blob_that_only_another_local_branch_reaches() {
+    let f = Repos::new("untrusted-local-objects");
+    git(&f.target, &["switch", "-qc", "other"]);
+    fs::write(f.target.join("local-file"), "unexamined local bytes\n").unwrap();
+    git(&f.target, &["add", "--", "local-file"]);
+    git(&f.target, &["commit", "-qm", "Unrelated local commit"]);
+    let blob = git(&f.target, &["rev-parse", "HEAD:local-file"]);
+    let other = git(&f.target, &["rev-parse", "HEAD"]);
+    git(&f.target, &["switch", "-q", "master"]);
+    let target = Git::new(&f.target, Role::Target);
+    let donor = Git::new(&f.donor, Role::Donor);
+    let trusted = trusted_objects(&target).unwrap();
+    let excluded = BTreeSet::new();
+    let unchecked = Catalogue::new(&donor, &target, &trusted, &excluded);
+    assert!(unchecked.audit(&other).unwrap_err().contains(&blob));
+}
+
+#[test]
 fn all_source_areas_and_merges_survive_every_run() {
     let f = Repos::new("all-trees");
     f.file("docs/guide.md", b"first revision\n");

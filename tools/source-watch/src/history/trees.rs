@@ -379,9 +379,14 @@ impl<'r, 'p> Catalogue<'r, 'p> {
             }
             for row in rows.lines() {
                 let (id, kind) = row.split_once(' ').ok_or("invalid reachable object")?;
+                if self.excluded.contains(id) {
+                    return Err(format!("excluded object reachable from filtered tip: {id}"));
+                }
                 match kind {
                     "tree" | "commit" => {}
-                    "blob" if self.blobs.contains_key(id) && !self.excluded.contains(id) => {}
+                    // A range walk can include a blob used on both sides
+                    // after their common ancestor, including under another name.
+                    "blob" if self.trusted.contains(id) || self.blobs.contains_key(id) => {}
                     _ => {
                         return Err(format!(
                             "unverified object reachable from filtered tip: {id} {kind}"
