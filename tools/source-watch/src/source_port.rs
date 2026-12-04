@@ -29,6 +29,8 @@ const MAX_IDENTITY: usize = 320;
 const MAX_SUBJECT: usize = 300;
 // Reserve enough room for a group of contributors without copying an unbounded body.
 const MAX_COAUTHOR_BYTES: usize = 16 * 1024;
+// Keep malformed input from filling the draft description.
+const MAX_CREDIT_EXAMPLES: usize = 20;
 const REGULAR: &str = "100644";
 const ABSENT: &str = "000000";
 
@@ -305,6 +307,44 @@ struct Review {
 }
 
 #[derive(Default)]
+struct DroppedCredits {
+    count: usize,
+    examples: Vec<(String, usize, &'static str)>,
+}
+
+impl DroppedCredits {
+    fn record(&mut self, sha: &str, position: usize, reason: &'static str) {
+        self.count += 1;
+        if self.examples.len() < MAX_CREDIT_EXAMPLES {
+            self.examples.push((sha.to_owned(), position, reason));
+        }
+    }
+
+    fn describe(&self, body: &mut String, source: &str) {
+        if self.count == 0 {
+            return;
+        }
+        let plural = if self.count == 1 { "" } else { "s" };
+        body.push_str(&format!(
+            "\n{} co-author trailer{plural} omitted:\n",
+            self.count
+        ));
+        for (sha, position, reason) in &self.examples {
+            body.push_str(&format!(
+                "- [`{}`](https://github.com/{source}/commit/{sha}), trailer {position} ({reason})\n",
+                &sha[..10]
+            ));
+        }
+        if self.count > self.examples.len() {
+            body.push_str(&format!(
+                "Showing the first {} omissions.\n",
+                self.examples.len()
+            ));
+        }
+    }
+}
+
+#[derive(Default)]
 struct RangeReview {
     commits: usize,
     applied: usize,
@@ -313,6 +353,7 @@ struct RangeReview {
     excluded: BTreeMap<String, usize>,
     new_bytes: usize,
     patch_bytes: usize,
+    dropped_credits: DroppedCredits,
 }
 
 impl RangeReview {
@@ -372,6 +413,7 @@ impl RangeReview {
                 body.push_str(&format!("- `{dir}`: {count}\n"));
             }
         }
+        self.dropped_credits.describe(&mut body, source);
         body.push_str("\nMerge the reviewed branch with a merge commit to keep the filtered source history. The target checkpoint starts the next draft.\n\nOpened by AnkiQuest/AnkiQuest-Sync.");
         body
     }
@@ -771,44 +813,63 @@ struct Author {
     coauthors: String,
 }
 
+fn valid_identity(field: &str) -> bool {
+    !field.is_empty()
+        && field.len() <= MAX_IDENTITY
+        && !field
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '<' | '>'))
+}
+
+fn coauthor_value(trailer: &[u8]) -> Option<&str> {
+    // Include the key so an empty value is distinguishable from no trailers.
+    let (_, value) = std::str::from_utf8(trailer).ok()?.split_once(':')?;
+    let (name, email) = value.strip_suffix('>')?.rsplit_once(" <")?;
+    (valid_identity(name)
+        && valid_identity(email)
+        && email.contains('@')
+        && !email.chars().any(char::is_whitespace)
+        && safe_text(value.as_bytes(), None))
+    .then_some(value)
+}
+
 impl Author {
-    fn read(donor: &Git<'_>, sha: &str) -> Result<Self, String> {
-        let metadata = donor.value(&[
+    fn read(donor: &Git<'_>, sha: &str, dropped: &mut DroppedCredits) -> Result<Self, String> {
+        let metadata = donor.bytes(&[
             "show",
             "-s",
             "--no-show-signature",
-            "--format=%an%x00%ae%x00%ai%x00%s%x00%(trailers:key=Co-authored-by,valueonly,separator=%x00)",
+            "--format=%an%x00%ae%x00%ai%x00%s%x00%(trailers:key=Co-authored-by,separator=%x00,key_value_separator=%x3a)",
             sha,
-        ])?;
-        let fields: Vec<_> = metadata.split('\0').collect();
-        let [name, email, date, subject, trailers @ ..] = fields.as_slice() else {
-            return Err("invalid source author metadata".into());
+        ], None)?;
+        let mut fields = metadata
+            .strip_suffix(b"\n")
+            .unwrap_or(&metadata)
+            .splitn(5, |b| *b == 0);
+        let mut field = || {
+            fields
+                .next()
+                .and_then(|b| std::str::from_utf8(b).ok())
+                .ok_or("invalid source author metadata")
         };
-        let invalid_identity = |field: &str| {
-            field.is_empty()
-                || field.len() > MAX_IDENTITY
-                || field
-                    .chars()
-                    .any(|c| c.is_control() || matches!(c, '<' | '>'))
-        };
-        if [name, email, date]
-            .iter()
-            .any(|field| invalid_identity(field))
-        {
+        let (name, email, date, subject) = (field()?, field()?, field()?, field()?);
+        let trailers = fields.next().ok_or("missing source trailer metadata")?;
+        if ![name, email, date].into_iter().all(valid_identity) {
             return Err("invalid source author identity or date".into());
         }
         let mut coauthors = String::new();
-        for value in trailers.iter().copied().filter(|value| !value.is_empty()) {
-            let credit = value.strip_suffix('>').and_then(|v| v.rsplit_once(" <"));
-            if !credit.is_some_and(|(name, email)| {
-                !invalid_identity(name)
-                    && !invalid_identity(email)
-                    && email.contains('@')
-                    && !email.chars().any(char::is_whitespace)
-            }) || !safe_text(value.as_bytes(), None)
-                || coauthors.len() + "Co-authored-by: \n".len() + value.len() > MAX_COAUTHOR_BYTES
-            {
-                return Err("invalid or oversized source co-author credit".into());
+        for (index, trailer) in trailers
+            .split(|b| *b == 0)
+            .filter(|b| !b.is_empty())
+            .enumerate()
+        {
+            let Some(value) = coauthor_value(trailer) else {
+                dropped.record(sha, index + 1, "invalid or oversized credit");
+                continue;
+            };
+            if coauthors.len() + "Co-authored-by: \n".len() + value.len() > MAX_COAUTHOR_BYTES {
+                dropped.record(sha, index + 1, "commit credit limit");
+                continue;
             }
             coauthors.push_str("Co-authored-by: ");
             coauthors.push_str(value);
@@ -820,7 +881,7 @@ impl Author {
         {
             subject
         } else {
-            &"Filtered source changes"
+            "Filtered source changes"
         };
         Ok(Self {
             name: name.to_string(),
@@ -1027,7 +1088,7 @@ fn replay(
                 }
             }
         }
-        let author = Author::read(donor, sha)?;
+        let author = Author::read(donor, sha, &mut report.dropped_credits)?;
         let message = format!(
             "{}\n\n{}Source-Port-Commit: {sha}\n",
             author.subject, author.coauthors

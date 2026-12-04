@@ -167,7 +167,9 @@ impl<'a> Git<'a> {
             .to_owned())
     }
 
-    /// Read only the watcher's own commit records in a trusted history range.
+    /// Find candidate watcher records in protected master history. Anyone can
+    /// set this committer name. Only use the matches to skip source already
+    /// accepted by master, never to authorize adding new content.
     pub(crate) fn watcher_log(
         &self,
         range: &str,

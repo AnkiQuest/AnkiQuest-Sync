@@ -108,9 +108,12 @@ core and backend, and new upstream backend versions. Each entry in `watched.json
 The two scheduler forks contain trained models without redistribution rights.
 Each draft replays individual source commits onto the target's history. It
 preserves authors, author dates, co-author credits, and the branches of a
-source merge. Commits already in the target history are skipped. When the
-source merges an upstream revision already in the target, the draft carries
-the fork's changes and any merge resolutions. Source revisions already
+source merge. An invalid or oversized co-author credit is omitted, and the
+other valid credits survive. The draft gives the total and links the source
+commit, trailer position and reason for the first 20 omissions. Commits
+already in the target history are skipped. When the source merges an
+upstream revision already in the target, the draft carries the fork's
+changes and any merge resolutions. Source revisions already
 accepted through another fork's checkpoint are also skipped. A merge keeps
 one copy of an unresolved file change already carried on a side branch.
 Only reviewed source areas
