@@ -13,10 +13,9 @@ pub const LOCK: &str = "Cargo.lock";
 /// inline table on the line naming its git URL, or the whole `[...]` table
 /// that line is in.
 fn table(lines: &[&str], source: &str) -> Option<(usize, usize)> {
-    let url = format!("\"https://github.com/{source}");
     let at = lines.iter().position(|line| {
         let line = line.trim_start();
-        line.contains(&url) && (line.starts_with("git") || line.contains("git ="))
+        names(line, source) && (line.starts_with("git") || line.contains("git ="))
     })?;
     if lines[at].contains("rev") {
         return Some((at, at + 1));
@@ -28,6 +27,16 @@ fn table(lines: &[&str], source: &str) -> Option<(usize, usize)> {
         .position(header)
         .map_or(lines.len(), |i| at + 1 + i);
     Some((start, end))
+}
+
+/// Whether `line` has the git URL of `source`: the whole repository name,
+/// with or without `.git`, not a longer name starting with it.
+fn names(line: &str, source: &str) -> bool {
+    let url = format!("\"https://github.com/{source}");
+    line.match_indices(&url).any(|(at, _)| {
+        let rest = &line[at + url.len()..];
+        rest.starts_with('"') || rest.starts_with(".git\"") || rest.starts_with('/')
+    })
 }
 
 /// The byte range of the value of `rev = "<value>"` on a line.
@@ -134,7 +143,7 @@ mod tests {
         rev = \"2c7c081b148f8c1053df33768bc99f05311cb9a0\"\n\
         \n\
         [workspace.dependencies.fsrs]\n\
-        git = \"https://github.com/JSchoreels/fsrs-rs.git\"\n\
+        git = \"https://github.com/open-spaced-repetition/fsrs-rs.git\"\n\
         rev = \"bd8932bb33d68bf0ac0e4367b154eec837f7fad2\"\n\
         \n\
         [workspace.dependencies]\n\
@@ -142,17 +151,21 @@ mod tests {
 
     #[test]
     fn reads_the_pin_in_its_table() {
-        assert_eq!(pinned(TABLE, "JSchoreels/fsrs-rs").as_deref(), Some(OLD));
+        assert_eq!(
+            pinned(TABLE, "open-spaced-repetition/fsrs-rs").as_deref(),
+            Some(OLD)
+        );
         assert_eq!(
             pinned(TABLE, "ankitects/linkcheck").as_deref(),
             Some("2c7c081b148f8c1053df33768bc99f05311cb9a0")
         );
-        assert_eq!(pinned(TABLE, "open-spaced-repetition/fsrs-rs"), None);
+        // The fork it replaced is another source
+        assert_eq!(pinned(TABLE, "JSchoreels/fsrs-rs"), None);
     }
 
     #[test]
     fn moves_only_that_pin() {
-        let moved = set(TABLE, "JSchoreels/fsrs-rs", NEW).unwrap();
+        let moved = set(TABLE, "open-spaced-repetition/fsrs-rs", NEW).unwrap();
         assert_eq!(moved, TABLE.replace(OLD, NEW));
         assert_eq!(
             pinned(&moved, "ankitects/linkcheck").as_deref(),
@@ -160,38 +173,52 @@ mod tests {
         );
     }
 
+    /// A source is matched by its whole name, not a longer one starting with it.
+    #[test]
+    fn longer_name_is_another_source() {
+        let text = format!(
+            "[dependencies]
+fsrs = {{ git = \"https://github.com/open-spaced-repetition/fsrs-rs-extra.git\", rev = \"{OLD}\" }}
+"
+        );
+        assert_eq!(pinned(&text, "open-spaced-repetition/fsrs-rs"), None);
+    }
+
     #[test]
     fn inline_table() {
         let text = format!(
-            "[dependencies]\nfsrs = {{ git = \"https://github.com/JSchoreels/fsrs-rs.git\", rev = \"{OLD}\" }}\nprevious = {{ git = \"https://github.com/a/prev.git\", rev = \"x\" }}\n"
+            "[dependencies]\nfsrs = {{ git = \"https://github.com/open-spaced-repetition/fsrs-rs.git\", rev = \"{OLD}\" }}\nprevious = {{ git = \"https://github.com/a/prev.git\", rev = \"x\" }}\n"
         );
-        assert_eq!(pinned(&text, "JSchoreels/fsrs-rs").as_deref(), Some(OLD));
+        assert_eq!(
+            pinned(&text, "open-spaced-repetition/fsrs-rs").as_deref(),
+            Some(OLD)
+        );
         assert_eq!(pinned(&text, "a/prev").as_deref(), Some("x"));
         assert_eq!(
-            set(&text, "JSchoreels/fsrs-rs", NEW).unwrap(),
+            set(&text, "open-spaced-repetition/fsrs-rs", NEW).unwrap(),
             text.replace(OLD, NEW)
         );
     }
 
     #[test]
     fn missing_pin_is_an_error() {
-        let branch = "[dependencies.fsrs]\ngit = \"https://github.com/JSchoreels/fsrs-rs.git\"\nbranch = \"main\"\n";
-        assert_eq!(pinned(branch, "JSchoreels/fsrs-rs"), None);
+        let branch = "[dependencies.fsrs]\ngit = \"https://github.com/open-spaced-repetition/fsrs-rs.git\"\nbranch = \"main\"\n";
+        assert_eq!(pinned(branch, "open-spaced-repetition/fsrs-rs"), None);
         assert_eq!(
-            set(branch, "JSchoreels/fsrs-rs", NEW).unwrap_err(),
-            "Cargo.toml pins no commit of JSchoreels/fsrs-rs"
+            set(branch, "open-spaced-repetition/fsrs-rs", NEW).unwrap_err(),
+            "Cargo.toml pins no commit of open-spaced-repetition/fsrs-rs"
         );
         assert_eq!(
-            set("", "JSchoreels/fsrs-rs", NEW).unwrap_err(),
-            "Cargo.toml has no git dependency on JSchoreels/fsrs-rs"
+            set("", "open-spaced-repetition/fsrs-rs", NEW).unwrap_err(),
+            "Cargo.toml has no git dependency on open-spaced-repetition/fsrs-rs"
         );
     }
 
     #[test]
     fn title_and_body() {
         assert_eq!(
-            title("fsrs", "JSchoreels/fsrs-rs", NEW),
-            "chore(deps): bump fsrs to JSchoreels/fsrs-rs 0123456789"
+            title("fsrs", "open-spaced-repetition/fsrs-rs", NEW),
+            "chore(deps): bump fsrs to open-spaced-repetition/fsrs-rs 0123456789"
         );
         let commits: Vec<Commit> = (0..60)
             .map(|n| Commit {
@@ -201,11 +228,11 @@ mod tests {
             .collect();
         let b = body(&Bump {
             package: "fsrs",
-            source: "JSchoreels/fsrs-rs",
+            source: "open-spaced-repetition/fsrs-rs",
             rev: "main",
             from: OLD,
             to: NEW,
-            branch: "sync/JSchoreels/fsrs-rs-main",
+            branch: "sync/open-spaced-repetition/fsrs-rs-main",
             compare: &Compare { total: 60, commits },
         });
         assert!(b.starts_with(
@@ -214,7 +241,7 @@ mod tests {
         assert!(b.contains("60 new commits (latest 50 below)"));
         assert!(b.contains("- 1001234567 commit 10\n"));
         assert!(!b.contains("commit 9\n"));
-        assert!(b.contains("Fix what it breaks on `sync/JSchoreels/fsrs-rs-main`"));
+        assert!(b.contains("Fix what it breaks on `sync/open-spaced-repetition/fsrs-rs-main`"));
         assert!(b.ends_with("Opened by AnkiQuest/AnkiQuest-Sync."));
     }
 }
