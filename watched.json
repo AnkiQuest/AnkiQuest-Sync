@@ -29,7 +29,7 @@
     "ref": "rwkv",
     "kind": "branch",
     "mode": "merge",
-    "target": "AnkiQuest/AnkiQuest-Android-Backend",
+    "target": "AnkiQuest/Anki-Android-Backend",
     "why": "kuma3's backend wiring, carried on our master"
   },
   {
@@ -39,8 +39,8 @@
     "file": "gradle.properties",
     "key": "VERSION_NAME",
     "mode": "port",
-    "target": "AnkiQuest/AnkiQuest-Android-Backend",
-    "why": "a new upstream backend version: merge the sync pull requests in AnkiQuest-Anki and AnkiQuest-Android-Backend, move the submodule, then publish",
+    "target": "AnkiQuest/Anki-Android-Backend",
+    "why": "a new upstream backend version: merge the sync pull requests in AnkiQuest-Anki and AnkiQuest/Anki-Android-Backend, move the submodule, then publish",
     "reviewed": "0.1.77-anki26.09.4"
   }
 ]

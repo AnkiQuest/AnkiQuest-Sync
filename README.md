@@ -7,10 +7,10 @@ Keeps AnkiQuest's forks up to date with upstream, once a day and on demand
 |---|---|
 | AnkiQuest/AnkiQuest-Android | ankidroid/Anki-Android `main` |
 | AnkiQuest/AnkiQuest-Anki | ankitects/anki `main` |
-| AnkiQuest/AnkiQuest-Android-Backend | ankidroid/Anki-Android-Backend `main` |
-| AnkiQuest/AnkiQuest-GarmAnki | sypianski/garmanki `master` |
-| AnkiQuest/AnkiQuest-Android-MCP | ankimcp/ankidroid-mcp `main` |
-| AnkiQuest/AnkiQuest-AnkiConnectAndroid | KamWithK/AnkiconnectAndroid `master` |
+| AnkiQuest/Anki-Android-Backend | ankidroid/Anki-Android-Backend `main` |
+| AnkiQuest/garmanki | sypianski/garmanki `master` |
+| AnkiQuest/ankidroid-mcp | ankimcp/ankidroid-mcp `main` |
+| AnkiQuest/AnkiconnectAndroid | KamWithK/AnkiconnectAndroid `master` |
 
 Each fork's default branch carries upstream plus our changes. The `sync` job
 merges upstream's branch into `sync/<owner>/<repo>` on the fork and opens one
@@ -100,7 +100,7 @@ core and backend, and new upstream backend versions. Each entry in `watched.json
 
 | Mode | Sources | What happens | Reviewed |
 |---|---|---|---|
-| `merge` | JSchoreels/anki `main`, kuma3's core `rwkv` (AnkiQuest-Anki); kuma3's backend `rwkv` (AnkiQuest-Android-Backend) | The `sync` job merges it like an upstream, on `sync/<owner>/<repo>-<ref>`, with the same pull request title, body and conflict handling. The fork's `AGENTS.md` is kept as it is. | Once the pull request is merged, the source's commits are in the fork's branch and the next run finds nothing new. No `reviewed` field. |
+| `merge` | JSchoreels/anki `main`, kuma3's core `rwkv` (AnkiQuest-Anki); kuma3's backend `rwkv` (AnkiQuest/Anki-Android-Backend) | The `sync` job merges it like an upstream, on `sync/<owner>/<repo>-<ref>`, with the same pull request title, body and conflict handling. The fork's `AGENTS.md` is kept as it is. | Once the pull request is merged, the source's commits are in the fork's branch and the next run finds nothing new. No `reviewed` field. |
 | `pin` | open-spaced-repetition/fsrs-rs `main` (`fsrs` in AnkiQuest-Anki's `Cargo.toml`) | The `watch` job moves the `rev` in `Cargo.toml` to the source's head, runs `cargo update -p <package>`, pushes `sync/<owner>/<repo>-<ref>` and opens or updates one pull request, `chore(deps): bump <package> to <owner>/<repo> <commit>`. With that pull request open, it adds to its branch, so fixes pushed there stay. | The commit the fork's default branch pins. No `reviewed` field. |
 | `port` | ankidroid/Anki-Android-Backend's version (`kind: version`, a release step: see its `why`) | The `watch` job opens or updates one issue in the fork it feeds, listing the new commits or the new version. A fork with issues disabled gets the issue here, in AnkiQuest-Sync, titled with the fork's name. | `reviewed`: after porting or skipping, set it to the reported commit or version; the issue closes on the next run. |
 
