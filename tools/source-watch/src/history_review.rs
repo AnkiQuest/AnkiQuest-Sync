@@ -4,6 +4,7 @@
 
 use crate::checkpoint::HistoryCheckpoint;
 use crate::source_port::{self, Filter, Proposal, history};
+use crate::workflow_review;
 use crate::workspace::Git;
 
 pub(crate) struct Revision<'a> {
@@ -133,7 +134,7 @@ pub(crate) fn prepare(
         filter.source, checkpoint.to
     );
     let head = target.commit_tree(&tree, &parents, &message, None, &date)?;
-    let body = format!(
+    let mut body = format!(
         "Review the complete eligible source trees from [`{source}`](https://github.com/{source}/commit/{tip}).\n\n\
          {instructions}\n\n\
          Filtered source tip: `{filtered}`  \nProtected target: `{base}`  \nFilter version: `{version}`\n\n\
@@ -149,12 +150,19 @@ pub(crate) fn prepare(
         reused = history.reused,
         omitted = history.omitted,
     );
+    if let Some(workflows) = workflow_review::compare(target, base, &head)? {
+        let (_, paths) = display_paths(workflows.paths.iter().map(Vec::as_slice));
+        body.push_str(&format!(
+            "\n\nThe proposed branch changes these GitHub workflows. The two Git tree IDs cover the complete workflow directories.\n\nTarget workflows `{}`  \nProposed workflows `{}`\n{}",
+            workflows.base, workflows.proposed, paths
+        ));
+    }
     Ok(Proposal { head, body })
 }
 
 /// Display the name list that precedes Git's own commentary without allowing
 /// unusual repository filenames to turn into Markdown or reviewer mentions.
-fn conflict_report<'a>(paths: impl Iterator<Item = &'a [u8]>) -> String {
+fn display_paths<'a>(paths: impl Iterator<Item = &'a [u8]>) -> (usize, String) {
     use std::fmt::Write;
     let mut list = String::new();
     let mut count = 0;
@@ -179,6 +187,11 @@ fn conflict_report<'a>(paths: impl Iterator<Item = &'a [u8]>) -> String {
     if count > 25 {
         write!(list, "\n- {} more paths", count - 25).expect("writing to a String");
     }
+    (count, list)
+}
+
+fn conflict_report<'a>(paths: impl Iterator<Item = &'a [u8]>) -> String {
+    let (count, list) = display_paths(paths);
     format!(
         "Git found merge conflicts. This branch carries the filtered source side. \
              Resolve the conflicts with the target branch, review the result and retain the filtered commit as an ancestor.\n\n\

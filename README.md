@@ -152,11 +152,12 @@ The command prints the proposal's Git ID. Its objects are available in the
 target for inspection while its refs, index and working tree stay in place.
 The checkpoint identifies both the original and the corresponding filtered
 commits. A reconstructed commit also records its source in its
-`Filtered-from` trailer. Review the proposed tip's workflows against the
-protected target before publishing a branch, particularly for a conflicting
-draft. Such a tip can inherit an older source workflow even when the
-source's latest commit only changed scheduler code. Pushing a same-repository
-branch can start its eligible workflows before somebody reviews the draft.
+`Filtered-from` trailer. When workflows differ, the preview lists the
+changed paths and both complete workflow directory IDs. It compares the
+actual proposed branch with the protected target. A conflicting draft can
+inherit an older source workflow even if the latest source change only
+edits scheduler code. Review those differences before publishing because
+pushing a branch can start its eligible workflows.
 
 A `merge`, `pin`, `draft` or `history` entry closes an issue left from when it was ported.
 The full-history watched merge applies to kuma3's backend. Every source is

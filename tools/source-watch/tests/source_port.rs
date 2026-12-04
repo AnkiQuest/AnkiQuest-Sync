@@ -159,6 +159,7 @@ fn history_preview_keeps_both_parents_full_allowed_trees_and_a_repeatable_checkp
         report.contains("merged the filtered source with the default branch cleanly"),
         "{report}"
     );
+    assert!(!report.contains("Proposed workflows"));
     let head = proposed_head(&report);
     let ck = f.checkpoint(head);
     let filtered = ck["filtered"].as_str().unwrap();
@@ -238,12 +239,21 @@ fn history_conflicts_keep_the_source_side_until_a_human_resolves_them() {
     let (f, common) = Fixture::shared_history("history-conflict");
     let path = "rslib/src/scheduler/conflict.rs";
     put(&f.target, path, "protected choice\n");
+    put(
+        &f.target,
+        ".github/workflows/trusted.yml",
+        "name: protected\n",
+    );
     let base = commit(&f.target, "protected choice");
     put(&f.donor, path, "donor choice\n");
     let tip = commit(&f.donor, "source choice");
     let report = success(f.preview_history(&common, &tip, None));
     assert!(report.contains("Git found merge conflicts"), "{report}");
     assert!(report.contains(&format!("- `{path}`")), "{report}");
+    let protected_workflows = success(git(&f.target, &["rev-parse", "HEAD:.github/workflows"]));
+    assert!(report.contains(&format!("Target workflows `{protected_workflows}`")));
+    assert!(report.contains("Proposed workflows `absent`"));
+    assert!(report.contains("- `.github/workflows/trusted.yml`"));
     let head = proposed_head(&report);
     let ck = f.checkpoint(head);
     assert_eq!(
@@ -266,6 +276,37 @@ fn history_conflicts_keep_the_source_side_until_a_human_resolves_them() {
     );
     assert!(!git(&f.target, &["cat-file", "-e", &tip]).status.success());
     assert!(success(git(&f.target, &["status", "--porcelain"])).is_empty());
+}
+
+#[test]
+fn history_preview_identifies_workflows_on_the_actual_clean_merge() {
+    let (f, common) = Fixture::shared_history("history-workflow-addition");
+    put(
+        &f.target,
+        ".github/workflows/trusted.yml",
+        "name: current\n",
+    );
+    let base = commit(&f.target, "keep a target workflow");
+    put(&f.donor, ".github/workflows/review.yml", "name: new\n");
+    let tip = commit(&f.donor, "propose another workflow");
+    let report = success(f.preview_history(&common, &tip, None));
+    let head = proposed_head(&report);
+    let before = success(git(
+        &f.target,
+        &["rev-parse", &format!("{base}:.github/workflows")],
+    ));
+    let after = success(git(
+        &f.target,
+        &["rev-parse", &format!("{head}:.github/workflows")],
+    ));
+    let source = success(git(&f.donor, &["rev-parse", "HEAD:.github/workflows"]));
+    assert_ne!(after, source);
+    assert!(report.contains(&format!("Target workflows `{before}`")));
+    assert!(report.contains(&format!("Proposed workflows `{after}`")));
+    assert!(report.contains("- `.github/workflows/review.yml`"));
+    assert!(!report.contains("- `.github/workflows/trusted.yml`"));
+    assert_eq!(report, success(f.preview_history(&common, &tip, None)));
+    assert_eq!(success(git(&f.target, &["rev-parse", "HEAD"])), base);
 }
 
 #[test]

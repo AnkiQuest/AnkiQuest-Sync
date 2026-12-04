@@ -16,8 +16,9 @@
 //! report acts on each entry of <watched.json> by its mode (see report.rs):
 //! an issue in its target, or in <fallback> (AnkiQuest-Sync) where the
 //! target has issues disabled, for "port"; a pull request moving the pin,
-//! prepared in the directory <workdir>, for "pin"; or a source-only draft
-//! pull request for "draft". It appends one line per
+//! prepared in the directory <workdir>, for "pin"; or a draft pull request
+//! for selected patches ("draft") or the filtered fork history ("history").
+//! It appends one line per
 //! entry to the file <summary>. Every entry is checked even when one fails;
 //! the command fails at the end, naming the failed entries. GH_TOKEN reads
 //! the sources and writes the targets' issues, branches and pull requests;
@@ -45,6 +46,7 @@ mod pin;
 mod report;
 mod source_port;
 mod watched;
+mod workflow_review;
 mod workspace;
 
 use std::env;
