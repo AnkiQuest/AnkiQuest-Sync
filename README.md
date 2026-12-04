@@ -11,6 +11,8 @@ Keeps AnkiQuest's forks up to date with upstream, once a day and on demand
 | AnkiQuest/garmanki | sypianski/garmanki `master` |
 | AnkiQuest/ankidroid-mcp | ankimcp/ankidroid-mcp `main` |
 | AnkiQuest/AnkiconnectAndroid | KamWithK/AnkiconnectAndroid `master` |
+| AnkiQuest/anki-core-i18n | ankitects/anki-core-i18n `main` |
+| AnkiQuest/anki-desktop-ftl | ankitects/anki-desktop-ftl `main` |
 
 Each fork's default branch carries upstream plus our changes. The `sync` job
 merges upstream's branch into `sync/<owner>/<repo>` on the fork and opens one
@@ -93,17 +95,16 @@ optional tag. One run at a time, never cancelled. The logic is
 
 ## Watched sources
 
-The forks' default branches also carry changes from sources that aren't our
-upstream: JSchoreels' FSRS-7 fork and fsrs-rs fork, kuma3's RWKV core, backend
-and app, and new upstream backend versions. Each entry in `watched.json` has a
-`mode` saying how its changes reach the fork:
+The watch follows JSchoreels’ Anki fork and its strings, the official FSRS
+library, kuma3’s RWKV core and backend, and new upstream backend versions.
+Each entry in `watched.json` has a `mode` that selects how it is updated.
 
 | Mode | Sources | What happens | Reviewed |
 |---|---|---|---|
-| `merge` | kuma3's backend `rwkv` (AnkiQuest/Anki-Android-Backend) | The `sync` job merges it like an upstream on `sync/<owner>/<repo>-<ref>`. The fork keeps its `AGENTS.md`. | The target branch records which commits have landed. |
-| `pin` | JSchoreels/fsrs-rs `main` (`fsrs` in AnkiQuest-Anki's `Cargo.toml`) | The `watch` job moves the `rev` in `Cargo.toml` to the source's head, runs `cargo update -p <package>`, pushes `sync/<owner>/<repo>-<ref>` and opens or updates one pull request, `chore(deps): bump <package> to <owner>/<repo> <commit>`. With that pull request open, it adds to its branch, so fixes pushed there stay. | The commit the fork's default branch pins. No `reviewed` field. |
+| `merge` | kuma3's backend `rwkv` (AnkiQuest/Anki-Android-Backend); JSchoreels/anki-core-i18n `fsrs7-i18n` (AnkiQuest/anki-core-i18n) | The `sync` job merges it like an upstream on `sync/<owner>/<repo>-<ref>`. The fork keeps its `AGENTS.md`. | The target branch records which commits have landed. |
+| `pin` | open-spaced-repetition/fsrs-rs `main` (`fsrs` in AnkiQuest-Anki's `Cargo.toml`) | The `watch` job moves the `rev` in `Cargo.toml` to the source's head, runs `cargo update -p <package>`, pushes `sync/<owner>/<repo>-<ref>` and opens or updates one pull request, `chore(deps): bump <package> to <owner>/<repo> <commit>`. With that pull request open, it adds to its branch, so fixes pushed there stay. | The commit the fork's default branch pins. No `reviewed` field. |
 | `history` | JSchoreels/anki `main` and kuma3's core `rwkv` | The watcher reconstructs the complete eligible Git history, then opens a draft for review. | A merge commit preserves the filtered ancestry and its checkpoint. Closing the draft without merging stops that source. |
-| `port` | kuma3's app `rwkv`, open-spaced-repetition/fsrs-rs, and ankidroid/Anki-Android-Backend's version | The `watch` job opens or updates one issue per source with new commits or a new version. A fork with issues disabled gets its issue in AnkiQuest-Sync. | After porting or skipping a change, set `reviewed` to the source commit or version. The next run closes the issue when the source is current. |
+| `port` | ankidroid/Anki-Android-Backend's version | A new upstream release opens or updates an issue in the fork it feeds. A fork with issues disabled gets its issue in AnkiQuest-Sync. | After porting or skipping the update, set `reviewed` to the reported version. The next run closes the issue. |
 
 Both scheduler forks contain trained models without redistribution rights.
 On the first import and every subsequent update, `history` reconstructs
@@ -137,6 +138,8 @@ If the source changes the watcher's own metadata, its draft is held for inspecti
 
 The first desktop import from `JSchoreels/anki` must be reviewed and
 merged into the protected target before the first mobile draft opens.
+Compare each initial draft with the scheduler code already carried by
+AnkiQuest-Anki and review the remaining differences.
 The mobile entry's `bootstrap_after` enforces that order and lets both
 forks share the same filtered ancestors. Once both checkpoints have
 landed, subsequent updates follow their own source revisions independently.
@@ -188,7 +191,7 @@ checks the current target before opening a draft from an existing branch.
 A manual dispatch uses the watcher from Sync's default branch.
 
 A `merge`, `pin`, `draft` or `history` entry closes an issue left from when it was ported.
-The full-history watched merge applies to kuma3's backend. Every source is
+The `merge` mode applies to kuma3's backend and JSchoreels' strings. Every source is
 checked even when one fails, and the job names every failed source.
 The logic is `tools/source-watch` (also the `sync` job's matrix, `source-watch
 matrix forks.json watched.json`), a Rust tool tested by the `check` workflow.
@@ -237,7 +240,7 @@ missing mirror is created. The logic is `source-watch mirror` in
 
 Needs the secret `FORK_SYNC_TOKEN`: a fine-grained token for the AnkiQuest
 organisation with Contents, Workflows, Pull requests and Issues read and write
-on the six forks (the `sync` job pushes upstream and watched sources' commits,
+on the eight forks (the `sync` job pushes upstream and watched sources' commits,
 which may change workflows, to `sync/...` branches; the `watch` job pushes pin
 branches and opens their pull requests in the `pin` entries' targets), Contents and Pull requests read
 and write on the other repositories in `TARGETS` and in `art-consumers.json`, and Contents read on
@@ -245,7 +248,7 @@ AnkiQuest-Agents and AnkiQuest-Art. The `watch` job writes AnkiQuest-Sync's own
 issues with the job's `GITHUB_TOKEN`.
 
 - **Mirrors**: Contents and Workflows write on each target in `mirrors.json`
-  (the mirrored upstream commits may change workflows); the six forks
+  (the mirrored upstream commits may change workflows); the forks
   already have both.
 - **Landing**: Contents write on every repository in `TARGETS` and
   `art-consumers.json` (already granted), and the token's account must be a

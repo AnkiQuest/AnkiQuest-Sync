@@ -93,7 +93,13 @@ mod tests {
             .filter(|r| r.guidance == Guidance::Keep)
             .map(|r| r.branch.as_str())
             .collect();
-        assert_eq!(merged, ["sync/Pedrubik2000/kuma3-anki-backend-rwkv"]);
+        assert_eq!(
+            merged,
+            [
+                "sync/Pedrubik2000/kuma3-anki-backend-rwkv",
+                "sync/JSchoreels/anki-core-i18n-fsrs7-i18n"
+            ]
+        );
         for (source, prerequisite) in [
             ("JSchoreels/anki", None),
             ("Pedrubik2000/kuma3-anki-core", Some("JSchoreels/anki")),
@@ -103,5 +109,43 @@ mod tests {
                 matches!(&entry.mode, Mode::History { reviewed, bootstrap_after } if crate::source_port::revision(reviewed) && bootstrap_after.as_deref() == prerequisite)
             );
         }
+
+        // Anki's translation repositories are forks of their own, merged from ankitects
+        let translations: Vec<(&str, &str)> = rows
+            .iter()
+            .filter(|r| r.guidance == Guidance::Upstream)
+            .filter(|r| r.upstream.ends_with("-i18n") || r.upstream.ends_with("-ftl"))
+            .map(|r| (r.fork.as_str(), r.upstream.as_str()))
+            .collect();
+        assert_eq!(
+            translations,
+            [
+                ("AnkiQuest/anki-core-i18n", "ankitects/anki-core-i18n"),
+                ("AnkiQuest/anki-desktop-ftl", "ankitects/anki-desktop-ftl")
+            ]
+        );
+    }
+
+    #[test]
+    fn committed_sources() {
+        let entries = watched::parse(include_str!("../../../watched.json")).unwrap();
+        let sources: Vec<&str> = entries.iter().map(|e| e.source.as_str()).collect();
+
+        // kuma3's app and JSchoreels' fsrs-rs fork are no longer followed
+        assert!(!sources.contains(&"Pedrubik2000/kuma3-anki-app"));
+        assert!(!sources.contains(&"JSchoreels/fsrs-rs"));
+
+        // The official fsrs-rs is what AnkiQuest-Anki's Cargo.toml pins
+        let fsrs = entries
+            .iter()
+            .find(|e| e.source == "open-spaced-repetition/fsrs-rs")
+            .unwrap();
+        assert_eq!(fsrs.target, "AnkiQuest/AnkiQuest-Anki");
+        assert_eq!(
+            fsrs.mode,
+            Mode::Pin {
+                package: "fsrs".into()
+            }
+        );
     }
 }

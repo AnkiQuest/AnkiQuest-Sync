@@ -9,22 +9,13 @@
     "reviewed": "3083f288fbfa03b35d61f2c53194bee4a3282eae"
   },
   {
-    "source": "JSchoreels/fsrs-rs",
+    "source": "open-spaced-repetition/fsrs-rs",
     "ref": "main",
     "kind": "branch",
     "mode": "pin",
     "package": "fsrs",
     "target": "AnkiQuest/AnkiQuest-Anki",
-    "why": "the fsrs-rs fork FSRS-7 depends on (Cargo.toml pins a commit)"
-  },
-  {
-    "source": "open-spaced-repetition/fsrs-rs",
-    "ref": "main",
-    "kind": "branch",
-    "mode": "port",
-    "target": "AnkiQuest/AnkiQuest-Anki",
-    "why": "upstream of JSchoreels/fsrs-rs; its changes reach us once JSchoreels/fsrs-rs takes them",
-    "reviewed": "9fb03928d8c8fd84f5b9df2b2f6ddc631e6cae81"
+    "why": "FSRS, with JSchoreels' FSRS-7 work merged (open-spaced-repetition/fsrs-rs#485); Cargo.toml pins a commit"
   },
   {
     "source": "Pedrubik2000/kuma3-anki-core",
@@ -45,13 +36,12 @@
     "why": "kuma3's backend wiring, carried on our master"
   },
   {
-    "source": "Pedrubik2000/kuma3-anki-app",
-    "ref": "rwkv",
+    "source": "JSchoreels/anki-core-i18n",
+    "ref": "fsrs7-i18n",
     "kind": "branch",
-    "mode": "port",
-    "target": "AnkiQuest/AnkiQuest-Android",
-    "why": "kuma3's app side of RWKV (RwkvOffline.kt, deck options), ported by hand: it is a different app",
-    "reviewed": "617683ad03ac8ae661763ccf98733277f753f3d2"
+    "mode": "merge",
+    "target": "AnkiQuest/anki-core-i18n",
+    "why": "the strings of JSchoreels' FSRS-7 and RWKV work, carried on our master"
   },
   {
     "source": "ankidroid/Anki-Android-Backend",
