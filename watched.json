@@ -33,6 +33,14 @@
     "why": "kuma3's backend wiring, carried on our master"
   },
   {
+    "source": "JSchoreels/anki-core-i18n",
+    "ref": "fsrs7-i18n",
+    "kind": "branch",
+    "mode": "merge",
+    "target": "AnkiQuest/AnkiQuest-Anki-Core-I18n",
+    "why": "the strings of JSchoreels' FSRS-7 and RWKV work, carried on our master"
+  },
+  {
     "source": "ankidroid/Anki-Android-Backend",
     "ref": "main",
     "kind": "version",

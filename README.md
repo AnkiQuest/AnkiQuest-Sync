@@ -11,6 +11,8 @@ Keeps AnkiQuest's forks up to date with upstream, once a day and on demand
 | AnkiQuest/AnkiQuest-GarmAnki | sypianski/garmanki `master` |
 | AnkiQuest/AnkiQuest-Android-MCP | ankimcp/ankidroid-mcp `main` |
 | AnkiQuest/AnkiQuest-AnkiConnectAndroid | KamWithK/AnkiconnectAndroid `master` |
+| AnkiQuest/AnkiQuest-Anki-Core-I18n | ankitects/anki-core-i18n `main` |
+| AnkiQuest/AnkiQuest-Anki-Desktop-Ftl | ankitects/anki-desktop-ftl `main` |
 
 Each fork's default branch carries upstream plus our changes. The `sync` job
 merges upstream's branch into `sync/<owner>/<repo>` on the fork and opens one
@@ -94,13 +96,13 @@ optional tag. One run at a time, never cancelled. The logic is
 ## Watched sources
 
 The forks' default branches also carry changes from sources that aren't our
-upstream: JSchoreels' FSRS-7 fork, open-spaced-repetition/fsrs-rs, kuma3's RWKV
-core and backend, and new upstream backend versions. Each entry in `watched.json` has a
+upstream: JSchoreels' FSRS-7 fork and its strings, open-spaced-repetition/fsrs-rs,
+kuma3's RWKV core and backend, and new upstream backend versions. Each entry in `watched.json` has a
 `mode` saying how its changes reach the fork:
 
 | Mode | Sources | What happens | Reviewed |
 |---|---|---|---|
-| `merge` | JSchoreels/anki `main`, kuma3's core `rwkv` (AnkiQuest-Anki); kuma3's backend `rwkv` (AnkiQuest-Android-Backend) | The `sync` job merges it like an upstream, on `sync/<owner>/<repo>-<ref>`, with the same pull request title, body and conflict handling. The fork's `AGENTS.md` is kept as it is. | Once the pull request is merged, the source's commits are in the fork's branch and the next run finds nothing new. No `reviewed` field. |
+| `merge` | JSchoreels/anki `main`, kuma3's core `rwkv` (AnkiQuest-Anki); kuma3's backend `rwkv` (AnkiQuest-Android-Backend); JSchoreels/anki-core-i18n `fsrs7-i18n` (AnkiQuest-Anki-Core-I18n) | The `sync` job merges it like an upstream, on `sync/<owner>/<repo>-<ref>`, with the same pull request title, body and conflict handling. The fork's `AGENTS.md` is kept as it is. | Once the pull request is merged, the source's commits are in the fork's branch and the next run finds nothing new. No `reviewed` field. |
 | `pin` | open-spaced-repetition/fsrs-rs `main` (`fsrs` in AnkiQuest-Anki's `Cargo.toml`) | The `watch` job moves the `rev` in `Cargo.toml` to the source's head, runs `cargo update -p <package>`, pushes `sync/<owner>/<repo>-<ref>` and opens or updates one pull request, `chore(deps): bump <package> to <owner>/<repo> <commit>`. With that pull request open, it adds to its branch, so fixes pushed there stay. | The commit the fork's default branch pins. No `reviewed` field. |
 | `port` | ankidroid/Anki-Android-Backend's version (`kind: version`, a release step: see its `why`) | The `watch` job opens or updates one issue in the fork it feeds, listing the new commits or the new version. A fork with issues disabled gets the issue here, in AnkiQuest-Sync, titled with the fork's name. | `reviewed`: after porting or skipping, set it to the reported commit or version; the issue closes on the next run. |
 
@@ -156,7 +158,7 @@ missing mirror is created. The logic is `source-watch mirror` in
 
 Needs the secret `FORK_SYNC_TOKEN`: a fine-grained token for the AnkiQuest
 organisation with Contents, Workflows, Pull requests and Issues read and write
-on the six forks (the `sync` job pushes upstream and watched sources' commits,
+on the eight forks (the `sync` job pushes upstream and watched sources' commits,
 which may change workflows, to `sync/...` branches; the `watch` job pushes pin
 branches and opens their pull requests in the `pin` entries' targets), Contents and Pull requests read
 and write on the other repositories in `TARGETS` and in `art-consumers.json`, and Contents read on
@@ -164,7 +166,7 @@ AnkiQuest-Agents and AnkiQuest-Art. The `watch` job writes AnkiQuest-Sync's own
 issues with the job's `GITHUB_TOKEN`.
 
 - **Mirrors**: Contents and Workflows write on each target in `mirrors.json`
-  (the mirrored upstream commits may change workflows); the six forks
+  (the mirrored upstream commits may change workflows); the forks
   already have both.
 - **Landing**: Contents write on every repository in `TARGETS` and
   `art-consumers.json` (already granted), and the token's account must be a

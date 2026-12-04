@@ -98,7 +98,29 @@ mod tests {
             [
                 "sync/JSchoreels/anki-main",
                 "sync/Pedrubik2000/kuma3-anki-core-rwkv",
-                "sync/Pedrubik2000/kuma3-anki-backend-rwkv"
+                "sync/Pedrubik2000/kuma3-anki-backend-rwkv",
+                "sync/JSchoreels/anki-core-i18n-fsrs7-i18n"
+            ]
+        );
+
+        // Anki's translation repositories are forks of their own, merged from ankitects
+        let translations: Vec<(&str, &str)> = rows
+            .iter()
+            .filter(|r| r.guidance == Guidance::Upstream)
+            .filter(|r| r.upstream.ends_with("-i18n") || r.upstream.ends_with("-ftl"))
+            .map(|r| (r.fork.as_str(), r.upstream.as_str()))
+            .collect();
+        assert_eq!(
+            translations,
+            [
+                (
+                    "AnkiQuest/AnkiQuest-Anki-Core-I18n",
+                    "ankitects/anki-core-i18n"
+                ),
+                (
+                    "AnkiQuest/AnkiQuest-Anki-Desktop-Ftl",
+                    "ankitects/anki-desktop-ftl"
+                )
             ]
         );
     }

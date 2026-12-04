@@ -51,6 +51,8 @@ env:
       "AnkiQuest/AnkiQuest-GarmAnki",
       "AnkiQuest/AnkiQuest-Android-MCP",
       "AnkiQuest/AnkiQuest-AnkiConnectAndroid",
+      "AnkiQuest/AnkiQuest-Anki-Core-I18n",
+      "AnkiQuest/AnkiQuest-Anki-Desktop-Ftl",
       "AnkiQuest/AnkiQuest-Dev",
       "AnkiQuest/AnkiQuest-Hosting",
       "AnkiQuest/AnkiQuest-Sync",
