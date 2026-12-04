@@ -27,6 +27,8 @@ const RNG_WORDS: usize = 624;
 const MAX_IDENTITY: usize = 320;
 // Longer source subjects are replaced by a generic one.
 const MAX_SUBJECT: usize = 300;
+// Reserve enough room for a group of contributors without copying an unbounded body.
+const MAX_COAUTHOR_BYTES: usize = 16 * 1024;
 const REGULAR: &str = "100644";
 const ABSENT: &str = "000000";
 
@@ -583,6 +585,7 @@ fn stage(
     range: [&str; 2],
     parent: &str,
     filter: &Filter<'_>,
+    upstream_parents: &BTreeSet<String>,
 ) -> Result<(Review, String), String> {
     let [from, tip] = range;
     let raw = donor.bytes(
@@ -598,7 +601,27 @@ fn stage(
         None,
     )?;
     let mut review = Review::default();
-    let changes_list = changes(&raw)?;
+    let mut changes_list = changes(&raw)?;
+    // An upstream merge can span thousands of ordinary upstream files. Only
+    // paths changed by the fork or by the merge resolution need a source port.
+    // Compare tree metadata here, before asking for any blob contents.
+    for upstream in upstream_parents {
+        let bases = donor.output(&["merge-base", "--all", from, upstream], None)?;
+        if bases.status.code() == Some(1) {
+            continue; // Unrelated histories have no common version to compare.
+        }
+        if !bases.status.success() {
+            return Err(format!("cannot determine merge bases for {upstream}"));
+        }
+        let mut fork_paths = changed_paths(donor, upstream, tip)?;
+        for base in std::str::from_utf8(&bases.stdout)
+            .map_err(|e| e.to_string())?
+            .lines()
+        {
+            fork_paths.extend(changed_paths(donor, base, from)?);
+        }
+        changes_list.retain(|change| fork_paths.contains(change.path));
+    }
     filter.preflight(&changes_list)?;
     for change in changes_list {
         apply_change(
@@ -648,6 +671,57 @@ fn stage(
     Ok((review, file))
 }
 
+fn changed_paths(donor: &Git<'_>, from: &str, to: &str) -> Result<BTreeSet<String>, String> {
+    let paths = donor.bytes(
+        &["diff", "--no-renames", "--name-only", "-z", from, to],
+        None,
+    )?;
+    Ok(std::str::from_utf8(&paths)
+        .map_err(|e| e.to_string())?
+        .split_terminator('\0')
+        .map(str::to_owned)
+        .collect())
+}
+
+// A fork may add its own commits to an upstream branch before merging it.
+// Find the newest already-carried revisions introduced by that side. Parents
+// appear after their children in topological order, so an older shared commit
+// is already covered when we reach it.
+fn upstream_bases(
+    donor: &Git<'_>,
+    first: &str,
+    sides: &[&str],
+    known: &BTreeSet<&str>,
+) -> Result<BTreeSet<String>, String> {
+    let mut bases = BTreeSet::new();
+    for &side in sides {
+        if known.contains(side) {
+            bases.insert(side.to_owned());
+            continue;
+        }
+        let history = donor.value(&[
+            "rev-list",
+            "--topo-order",
+            "--parents",
+            side,
+            "--not",
+            first,
+        ])?;
+        let mut covered = BTreeSet::new();
+        for line in history.lines() {
+            let mut fields = line.split_whitespace();
+            let commit = fields.next().ok_or("missing commit in source ancestry")?;
+            if covered.remove(commit) {
+                covered.extend(fields);
+            } else if known.contains(commit) {
+                bases.insert(commit.to_owned());
+                covered.extend(fields);
+            }
+        }
+    }
+    Ok(bases)
+}
+
 fn stage_file(target: &Git<'_>, path: &str, data: &[u8]) -> Result<(), String> {
     let bytes = target.bytes(
         &["hash-object", "-w", "--stdin", "--no-filters"],
@@ -673,6 +747,7 @@ struct Author {
     email: String,
     date: String,
     subject: String,
+    coauthors: String,
 }
 
 impl Author {
@@ -681,21 +756,42 @@ impl Author {
             "show",
             "-s",
             "--no-show-signature",
-            "--format=%an%x00%ae%x00%ai%x00%s",
+            "--format=%an%x00%ae%x00%ai%x00%s%x00%(trailers:key=Co-authored-by,valueonly,separator=%x00)",
             sha,
         ])?;
         let fields: Vec<_> = metadata.split('\0').collect();
-        let [name, email, date, subject] = fields.as_slice() else {
+        let [name, email, date, subject, trailers @ ..] = fields.as_slice() else {
             return Err("invalid source author metadata".into());
         };
-        if [name, email, date].iter().any(|field| {
+        let invalid_identity = |field: &str| {
             field.is_empty()
                 || field.len() > MAX_IDENTITY
                 || field
                     .chars()
                     .any(|c| c.is_control() || matches!(c, '<' | '>'))
-        }) {
+        };
+        if [name, email, date]
+            .iter()
+            .any(|field| invalid_identity(field))
+        {
             return Err("invalid source author identity or date".into());
+        }
+        let mut coauthors = String::new();
+        for value in trailers.iter().copied().filter(|value| !value.is_empty()) {
+            let credit = value.strip_suffix('>').and_then(|v| v.rsplit_once(" <"));
+            if !credit.is_some_and(|(name, email)| {
+                !invalid_identity(name)
+                    && !invalid_identity(email)
+                    && email.contains('@')
+                    && !email.chars().any(char::is_whitespace)
+            }) || !safe_text(value.as_bytes(), None)
+                || coauthors.len() + "Co-authored-by: \n".len() + value.len() > MAX_COAUTHOR_BYTES
+            {
+                return Err("invalid or oversized source co-author credit".into());
+            }
+            coauthors.push_str("Co-authored-by: ");
+            coauthors.push_str(value);
+            coauthors.push('\n');
         }
         let subject = if subject.len() <= MAX_SUBJECT
             && !subject.chars().any(char::is_control)
@@ -710,6 +806,7 @@ impl Author {
             email: email.to_string(),
             date: date.to_string(),
             subject: subject.to_string(),
+            coauthors,
         })
     }
 }
@@ -736,10 +833,31 @@ fn replay(
         "--reverse",
         &format!("{from}..{tip}"),
     ])?;
+    // A scheduled checkout starts shallow. Fetch only the trusted target's
+    // commit history so previously merged upstream commits can be recognized.
+    if target.value(&["rev-parse", "--is-shallow-repository"])? == "true" {
+        target.bytes(
+            &[
+                "fetch",
+                "--no-tags",
+                "--unshallow",
+                "--filter=tree:0",
+                "origin",
+                &base,
+            ],
+            None,
+        )?;
+    }
+    let history = target.value(&["rev-list", &base])?;
+    let known: BTreeSet<_> = history.lines().collect();
     let mut filtered = BTreeMap::new();
     for sha in commits.lines() {
         if !revision(sha) {
             return Err("invalid source commit ID".into());
+        }
+        if known.contains(sha) {
+            filtered.insert(sha.to_owned(), base.clone());
+            continue;
         }
         let original = donor.value(&["show", "-s", "--no-show-signature", "--format=%P", sha])?;
         let originals: Vec<_> = original.split_whitespace().collect();
@@ -756,7 +874,15 @@ fn replay(
             }
         }
         target.bytes(&["read-tree", &parents[0]], None)?;
-        let (review, file) = stage(donor, target, [originals[0], sha], &parents[0], filter)?;
+        let upstream_parents = upstream_bases(donor, originals[0], &originals[1..], &known)?;
+        let (review, file) = stage(
+            donor,
+            target,
+            [originals[0], sha],
+            &parents[0],
+            filter,
+            &upstream_parents,
+        )?;
         report.add(review, file)?;
         // A source merge may bring in side-branch changes that need manual work.
         // Carry their individual review patches through to the final draft.
@@ -788,7 +914,10 @@ fn replay(
             }
         }
         let author = Author::read(donor, sha)?;
-        let message = format!("{}\n\nSource-Port-Commit: {sha}\n", author.subject);
+        let message = format!(
+            "{}\n\n{}Source-Port-Commit: {sha}\n",
+            author.subject, author.coauthors
+        );
         let tree = target.value(&["write-tree"])?;
         let id = target.commit_tree(
             &tree,
@@ -815,7 +944,7 @@ fn replay(
         checkpoint.json()?.as_bytes(),
     )?;
     let tree = target.value(&["write-tree"])?;
-    let date = Author::read(donor, tip)?.date;
+    let date = donor.value(&["show", "-s", "--no-show-signature", "--format=%ai", tip])?;
     let message = format!(
         "chore(sync): record source checkpoint for {source}\n\nSource-Port-From: {from}\nSource-Port-To: {tip}\n"
     );

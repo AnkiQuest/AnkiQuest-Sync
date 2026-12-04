@@ -352,6 +352,178 @@ fn a_filtered_merge_keeps_both_parents_and_the_side_branch_review_patch() {
 }
 
 #[test]
+fn a_merge_from_upstream_keeps_only_the_forks_own_changes() {
+    check_upstream_merge(false);
+}
+
+#[test]
+fn a_merge_from_an_upstream_branch_with_a_fork_commit_skips_shared_history() {
+    check_upstream_merge(true);
+}
+
+fn check_upstream_merge(with_side_change: bool) {
+    let f = Fixture::new(if with_side_change {
+        "upstream-with-fork-side-change"
+    } else {
+        "upstream-already-on-target"
+    });
+    let path = "rslib/src/scheduler/upstream.rs";
+    let resolved = "rslib/src/scheduler/adjustment.rs";
+    put(&f.target, resolved, "initial\n");
+    let common = commit(&f.target, "common upstream");
+    success(git(
+        &f.donor,
+        &["fetch", f.target.to_str().unwrap(), &common],
+    ));
+    success(git(&f.donor, &["checkout", "-q", "-B", "master", &common]));
+
+    put(&f.target, path, "upstream implementation\n");
+    put(&f.target, resolved, "upstream adjustment\n");
+    let upstream = commit(&f.target, "already landed upstream");
+    put(&f.target, path, "later target implementation\n");
+    let base = commit(&f.target, "target evolved independently");
+
+    put(&f.donor, "rslib/src/scheduler/fork.rs", "fork only\n");
+    put(&f.donor, resolved, "fork adjustment\n");
+    commit(&f.donor, "fork change");
+    success(git(
+        &f.donor,
+        &["fetch", f.target.to_str().unwrap(), &upstream],
+    ));
+    let side_path = "rslib/src/scheduler/side.rs";
+    let side = if with_side_change {
+        success(git(&f.donor, &["checkout", "-qb", "side", &upstream]));
+        put(
+            &f.donor,
+            side_path,
+            "maintainer change on the upstream branch\n",
+        );
+        let revision = commit(&f.donor, "fork contribution after upstream");
+        success(git(&f.donor, &["checkout", "-q", "master"]));
+        revision
+    } else {
+        upstream
+    };
+    assert!(
+        !git(&f.donor, &["merge", "--no-ff", "--no-commit", &side])
+            .status
+            .success()
+    );
+    put(&f.donor, resolved, "a deliberate merge resolution\n");
+    let tip = commit(&f.donor, "integrate the upstream work");
+
+    // The production job starts with a one-commit target checkout.
+    let remote = f.root.join("target-origin");
+    fs::rename(&f.target, &remote).unwrap();
+    success(git(
+        &f.root,
+        &[
+            "clone",
+            "-q",
+            "--no-local",
+            "--depth=1",
+            remote.to_str().unwrap(),
+            "target",
+        ],
+    ));
+    assert_eq!(
+        success(git(&f.target, &["rev-parse", "--is-shallow-repository"])),
+        "true"
+    );
+
+    let report = success(f.preview(&common, &tip, false));
+    let head = report
+        .lines()
+        .find_map(|s| s.strip_prefix("Filtered head: "))
+        .unwrap();
+    let subjects = success(git(
+        &f.target,
+        &["log", "--format=%s", &format!("{base}..{head}")],
+    ));
+    assert!(!subjects.contains("already landed upstream"), "{subjects}");
+    assert!(subjects.contains("fork change") && subjects.contains("integrate the upstream work"));
+    if with_side_change {
+        assert!(subjects.contains("fork contribution after upstream"));
+        assert_eq!(
+            success(git(&f.target, &["show", &format!("{head}:{side_path}")])),
+            "maintainer change on the upstream branch"
+        );
+    }
+    assert_eq!(
+        success(git(&f.target, &["show", &format!("{head}:{path}")])),
+        "later target implementation"
+    );
+    assert_eq!(
+        success(git(
+            &f.target,
+            &["show", &format!("{head}:rslib/src/scheduler/fork.rs")]
+        )),
+        "fork only"
+    );
+    let changes = success(git(&f.target, &["diff", &base, head]));
+    assert!(
+        !changes.contains("later target implementation") && !changes.contains(path),
+        "{changes}"
+    );
+    assert!(
+        changes.contains("a deliberate merge resolution"),
+        "{changes}"
+    );
+    assert!(!git(&f.target, &["cat-file", "-e", &tip]).status.success());
+}
+
+#[test]
+fn coauthor_trailers_keep_credit_without_copying_the_source_body() {
+    let f = Fixture::new("coauthors");
+    put(
+        &f.donor,
+        "rslib/src/scheduler/credit.rs",
+        "pub fn credit() {}\n",
+    );
+    let tip = commit(
+        &f.donor,
+        "source subject\n\nPrivate working notes.\n\nCo-authored-by: First Person <first@example.org>\nCo-authored-by: Second Person <second@example.org>\nReviewed-by: Another Person <other@example.org>",
+    );
+    let report = success(f.preview(&f.from, &tip, false));
+    let head = report
+        .lines()
+        .find_map(|s| s.strip_prefix("Filtered head: "))
+        .unwrap();
+    let body = success(git(
+        &f.target,
+        &["show", "-s", "--format=%B", &format!("{head}^")],
+    ));
+    assert!(body.contains("Co-authored-by: First Person <first@example.org>"));
+    assert!(body.contains("Co-authored-by: Second Person <second@example.org>"));
+    assert!(!body.contains("Private working notes") && !body.contains("Reviewed-by"));
+    assert!(body.contains(&format!("Source-Port-Commit: {tip}")));
+}
+
+#[test]
+fn malformed_source_credit_leaves_the_target_untouched() {
+    let f = Fixture::new("invalid-coauthor");
+    put(
+        &f.donor,
+        "rslib/src/scheduler/credit.rs",
+        "pub fn credit() {}\n",
+    );
+    let tip = commit(
+        &f.donor,
+        "source subject\n\nCo-authored-by: Missing Address",
+    );
+    let base = success(git(&f.target, &["rev-parse", "HEAD"]));
+    let result = f.preview(&f.from, &tip, false);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stdout).contains("co-author"));
+    assert_eq!(success(git(&f.target, &["rev-parse", "HEAD"])), base);
+    assert!(
+        git(&f.target, &["diff", "--cached", "--quiet"])
+            .status
+            .success()
+    );
+}
+
+#[test]
 fn external_library_stays_a_reviewable_patch() {
     let f = Fixture::new("external");
     put(&f.donor, "src/lib.rs", "pub fn scheduler() {}\n");

@@ -107,8 +107,11 @@ and app, and new upstream backend versions. Each entry in `watched.json` has a
 
 The two scheduler forks contain trained models without redistribution rights.
 Each draft replays individual source commits onto the target's history. It
-preserves authors, author dates, and the parents of a source merge. Only
-reviewed source areas and regular files are eligible. The donor has a separate
+preserves authors, author dates, co-author credits, and the branches of a
+source merge. Commits already in the target history are skipped. When the
+source merges an upstream revision already in the target, the draft carries
+the fork's changes and any merge resolutions. Only reviewed source areas
+and regular files are eligible. The donor has a separate
 object store. Before a remote blob is fetched, GitHub must identify it as text
 within that path's size limit. Its contents are checked again before staging.
 The draft lists excluded directories and their counts.
