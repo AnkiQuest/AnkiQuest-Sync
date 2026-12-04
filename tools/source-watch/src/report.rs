@@ -736,7 +736,7 @@ mod tests {
             mode: Mode::Port {
                 reviewed: "0.1.77".into(),
             },
-            target: "AnkiQuest/AnkiQuest-Android-Backend".into(),
+            target: "AnkiQuest/Anki-Android-Backend".into(),
             why: "w".into(),
         };
 
