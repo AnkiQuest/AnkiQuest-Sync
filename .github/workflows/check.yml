@@ -1,5 +1,5 @@
 # Lints and audits the workflows, checks the flake and tests the tools on pull
-# requests and on master, with AnkiQuest-Dev's shared Nix check.
+# requests and on master, with AnkiQuest/Dev's shared Nix check.
 name: Check
 
 on:
@@ -30,12 +30,12 @@ jobs:
       code: ${{ steps.changed.outputs.code }}
     steps:
       - id: changed
-        uses: AnkiQuest/AnkiQuest-Dev/.github/actions/code-changed@master
+        uses: AnkiQuest/Dev/.github/actions/code-changed@master
 
   check:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    uses: AnkiQuest/AnkiQuest-Dev/.github/workflows/nix-check.yml@master
+    uses: AnkiQuest/Dev/.github/workflows/nix-check.yml@master
     with:
       # The flake's checks include the formatting.
       format: ""

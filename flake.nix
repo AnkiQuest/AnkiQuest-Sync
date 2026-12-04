@@ -8,7 +8,7 @@
     # The dev shells, formatter and pinned toolchains of every AnkiQuest
     # repository.
     ankiquest-dev = {
-      url = "github:AnkiQuest/AnkiQuest-Dev";
+      url = "github:AnkiQuest/Dev";
       inputs.nixpkgs.follows = "nixpkgs";
     };
   };
@@ -22,7 +22,7 @@
   in {
     inherit (ankiquest-dev) formatter;
 
-    # AnkiQuest-Dev's default shell (actionlint, jq, gh and alejandra) and
+    # AnkiQuest/Dev's default shell (actionlint, jq, gh and alejandra) and
     # its pinned Rust toolchain, for the tools in tools/.
     devShells = forAllSystems (system: {
       default = ankiquest-dev.legacyPackages.${system}.mkShell {

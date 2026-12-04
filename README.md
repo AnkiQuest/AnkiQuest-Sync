@@ -7,10 +7,10 @@ Keeps AnkiQuest's forks up to date with upstream, once a day and on demand
 |---|---|
 | AnkiQuest/AnkiQuest-Android | ankidroid/Anki-Android `main` |
 | AnkiQuest/AnkiQuest-Anki | ankitects/anki `main` |
-| AnkiQuest/AnkiQuest-Android-Backend | ankidroid/Anki-Android-Backend `main` |
-| AnkiQuest/AnkiQuest-GarmAnki | sypianski/garmanki `master` |
-| AnkiQuest/AnkiQuest-Android-MCP | ankimcp/ankidroid-mcp `main` |
-| AnkiQuest/AnkiQuest-AnkiConnectAndroid | KamWithK/AnkiconnectAndroid `master` |
+| AnkiQuest/Anki-Android-Backend | ankidroid/Anki-Android-Backend `main` |
+| AnkiQuest/garmanki | sypianski/garmanki `master` |
+| AnkiQuest/ankidroid-mcp | ankimcp/ankidroid-mcp `main` |
+| AnkiQuest/AnkiconnectAndroid | KamWithK/AnkiconnectAndroid `master` |
 
 Each fork's default branch carries upstream plus our changes. The `sync` job
 merges upstream's branch into `sync/<owner>/<repo>` on the fork and opens one
@@ -100,7 +100,7 @@ and app, and new upstream backend versions. Each entry in `watched.json` has a
 
 | Mode | Sources | What happens | Reviewed |
 |---|---|---|---|
-| `merge` | kuma3's backend `rwkv` (AnkiQuest-Android-Backend) | The `sync` job merges it like an upstream on `sync/<owner>/<repo>-<ref>`. The fork keeps its `AGENTS.md`. | The target branch records which commits have landed. |
+| `merge` | kuma3's backend `rwkv` (AnkiQuest/Anki-Android-Backend) | The `sync` job merges it like an upstream on `sync/<owner>/<repo>-<ref>`. The fork keeps its `AGENTS.md`. | The target branch records which commits have landed. |
 | `pin` | JSchoreels/fsrs-rs `main` (`fsrs` in AnkiQuest-Anki's `Cargo.toml`) | The `watch` job moves the `rev` in `Cargo.toml` to the source's head, runs `cargo update -p <package>`, pushes `sync/<owner>/<repo>-<ref>` and opens or updates one pull request, `chore(deps): bump <package> to <owner>/<repo> <commit>`. With that pull request open, it adds to its branch, so fixes pushed there stay. | The commit the fork's default branch pins. No `reviewed` field. |
 | `draft` | JSchoreels/anki `main` and kuma3's core `rwkv` | The watcher replays each eligible change with the source commit's author on a draft branch. A maintainer ports or skips conflicts. | A merge commit carries the accepted checkpoint into the target. Closing the draft without merging stops that entry. |
 | `port` | kuma3's app `rwkv`, open-spaced-repetition/fsrs-rs, and ankidroid/Anki-Android-Backend's version | The `watch` job opens or updates one issue per source with new commits or a new version. A fork with issues disabled gets its issue in AnkiQuest-Sync. | After porting or skipping a change, set `reviewed` to the source commit or version. The next run closes the issue when the source is current. |
