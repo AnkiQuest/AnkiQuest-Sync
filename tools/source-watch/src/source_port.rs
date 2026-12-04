@@ -11,6 +11,9 @@ use crate::github::GitHub;
 use crate::watched::Apply;
 use crate::workspace::Git;
 
+#[path = "history/mod.rs"]
+pub(crate) mod history;
+
 const MAX_SOURCE_BYTES: usize = 256 * 1024;
 const MAX_ENGINE_BYTES: usize = 640 * 1024;
 const MAX_QT_SCHEDULER_BYTES: usize = 1152 * 1024;
@@ -839,6 +842,7 @@ impl Author {
             "show",
             "-s",
             "--no-show-signature",
+            "--encoding=UTF-8",
             "--format=%an%x00%ae%x00%ai%x00%s%x00%(trailers:key=Co-authored-by,separator=%x00,key_value_separator=%x3a)",
             sha,
         ], None)?;

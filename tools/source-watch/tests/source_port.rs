@@ -89,6 +89,206 @@ impl Drop for Fixture {
     }
 }
 
+impl Fixture {
+    /// Begin the donor's history at a commit already trusted by the target.
+    fn shared_history(name: &str) -> (Self, String) {
+        let fixture = Self::new(name);
+        let common = success(git(&fixture.target, &["rev-parse", "HEAD"]));
+        success(git(
+            &fixture.donor,
+            &["fetch", "--quiet", fixture.target.to_str().unwrap(), "HEAD"],
+        ));
+        success(git(
+            &fixture.donor,
+            &["switch", "--quiet", "-c", "upstream", "FETCH_HEAD"],
+        ));
+        (fixture, common)
+    }
+
+    fn preview_history(&self, from: &str, tip: &str, previous_filtered: Option<&str>) -> Output {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_source-watch"));
+        command
+            .arg("preview-history")
+            .arg(&self.donor)
+            .arg(&self.target)
+            .args([from, tip, "owner/source"]);
+        command.args(previous_filtered);
+        command.output().unwrap()
+    }
+
+    fn checkpoint(&self, head: &str) -> serde_json::Value {
+        let data = success(git(
+            &self.target,
+            &[
+                "show",
+                &format!("{head}:.ankiquest/source-ports/history/owner/source.json"),
+            ],
+        ));
+        serde_json::from_str(&data).unwrap()
+    }
+}
+
+fn proposed_head(report: &str) -> &str {
+    report
+        .lines()
+        .find_map(|line| line.strip_prefix("Proposed head: "))
+        .expect("preview identifies its commit")
+}
+
+#[test]
+fn history_preview_keeps_both_parents_full_allowed_trees_and_a_repeatable_checkpoint() {
+    let (f, common) = Fixture::shared_history("history-clean");
+    put(&f.target, "target-notes.md", "target only\n");
+    let base = commit(&f.target, "protected target work");
+    let index = success(git(&f.target, &["write-tree"]));
+    put(
+        &f.donor,
+        "docs/release-notes.md",
+        "allowed historical documentation\n",
+    );
+    put(
+        &f.donor,
+        "rslib/src/scheduler/count.rs",
+        "pub const COUNT: usize = 2;\n",
+    );
+    let donated = commit(&f.donor, "source change");
+
+    // The first complete import is needed even when its old range cursor is current.
+    let report = success(f.preview_history(&donated, &donated, None));
+    assert!(
+        report.contains("merged the filtered source with the default branch cleanly"),
+        "{report}"
+    );
+    let head = proposed_head(&report);
+    let ck = f.checkpoint(head);
+    let filtered = ck["filtered"].as_str().unwrap();
+    assert_eq!(ck["from"], donated);
+    assert_eq!(ck["to"], donated);
+    assert_eq!(ck["previous_filtered"], filtered);
+    assert_eq!(ck["base"], base);
+    assert_eq!(
+        success(git(&f.target, &["show", "-s", "--format=%P", head])),
+        format!("{base} {filtered}")
+    );
+    assert_eq!(
+        success(git(
+            &f.target,
+            &["show", &format!("{head}:target-notes.md")]
+        )),
+        "target only"
+    );
+    assert_eq!(
+        success(git(
+            &f.target,
+            &["show", &format!("{head}:docs/release-notes.md")]
+        )),
+        "allowed historical documentation"
+    );
+    assert!(
+        !git(&f.target, &["cat-file", "-e", &donated])
+            .status
+            .success()
+    );
+    assert_eq!(report, success(f.preview_history(&donated, &donated, None)));
+    assert_eq!(success(git(&f.target, &["rev-parse", "HEAD"])), base);
+    assert_eq!(success(git(&f.target, &["write-tree"])), index);
+    assert!(success(git(&f.target, &["status", "--porcelain"])).is_empty());
+
+    success(git(&f.target, &["merge", "--ff-only", "--quiet", head]));
+    put(&f.donor, "docs/next.md", "the next allowed change\n");
+    let next = commit(&f.donor, "next source change");
+    let report = success(f.preview_history(&donated, &next, Some(filtered)));
+    let next_head = proposed_head(&report);
+    let next_ck = f.checkpoint(next_head);
+    assert_eq!(next_ck["previous_filtered"], filtered);
+    assert_eq!(next_ck["base"], head);
+    assert_eq!(next_ck["from"], donated);
+    assert_eq!(next_ck["to"], next);
+    success(git(
+        &f.target,
+        &["merge-base", "--is-ancestor", filtered, next_head],
+    ));
+    assert!(!git(&f.target, &["cat-file", "-e", &next]).status.success());
+    assert!(
+        !f.preview_history(&donated, &next, Some(&common))
+            .status
+            .success()
+    );
+
+    put(
+        &f.donor,
+        "models/example.bin",
+        "harmless unreviewed marker\n",
+    );
+    let suspect = commit(&f.donor, "new unreviewed file");
+    let excluded_blob = success(git(&f.donor, &["rev-parse", "HEAD:models/example.bin"]));
+    let refused = f.preview_history(&donated, &suspect, Some(filtered));
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stdout).contains("unreviewed model or binary path"));
+    assert!(
+        !git(&f.target, &["cat-file", "-e", &excluded_blob])
+            .status
+            .success()
+    );
+    assert_eq!(success(git(&f.target, &["rev-parse", "HEAD"])), head);
+}
+
+#[test]
+fn history_conflicts_keep_the_source_side_until_a_human_resolves_them() {
+    let (f, common) = Fixture::shared_history("history-conflict");
+    let path = "rslib/src/scheduler/conflict.rs";
+    put(&f.target, path, "protected choice\n");
+    let base = commit(&f.target, "protected choice");
+    put(&f.donor, path, "donor choice\n");
+    let tip = commit(&f.donor, "source choice");
+    let report = success(f.preview_history(&common, &tip, None));
+    assert!(report.contains("Git found merge conflicts"), "{report}");
+    assert!(report.contains(&format!("- `{path}`")), "{report}");
+    let head = proposed_head(&report);
+    let ck = f.checkpoint(head);
+    assert_eq!(
+        success(git(&f.target, &["show", "-s", "--format=%P", head])),
+        ck["filtered"].as_str().unwrap()
+    );
+    assert_eq!(
+        git(&f.target, &["merge-tree", "--write-tree", &base, head])
+            .status
+            .code(),
+        Some(1)
+    );
+    assert_eq!(
+        success(git(&f.target, &["show", &format!("HEAD:{path}")])),
+        "protected choice"
+    );
+    assert_eq!(
+        success(git(&f.target, &["show", &format!("{head}:{path}")])),
+        "donor choice"
+    );
+    assert!(!git(&f.target, &["cat-file", "-e", &tip]).status.success());
+    assert!(success(git(&f.target, &["status", "--porcelain"])).is_empty());
+}
+
+#[test]
+fn history_previews_leave_other_sources_checkpoints_owned_by_the_target() {
+    let (f, common) = Fixture::shared_history("history-owned-checkpoints");
+    let marker = ".ankiquest/source-ports/history/other/source.json";
+    put(&f.target, marker, "the current reviewed checkpoint\n");
+    let target_head = commit(&f.target, "review an independent source");
+    put(&f.donor, marker, "an independently changed checkpoint\n");
+    let donor_head = commit(&f.donor, "source edits shared watcher metadata");
+    let result = f.preview_history(&common, &donor_head, None);
+    assert!(
+        !result.status.success(),
+        "donor may not change watcher-owned checkpoints"
+    );
+    assert!(String::from_utf8_lossy(&result.stdout).contains("watcher-owned metadata"));
+    assert_eq!(success(git(&f.target, &["rev-parse", "HEAD"])), target_head);
+    assert_eq!(
+        success(git(&f.target, &["show", &format!("HEAD:{marker}")])),
+        "the current reviewed checkpoint"
+    );
+}
+
 #[test]
 fn clean_source_applies_conflicts_remain_for_review_and_donor_history_stays_out() {
     let f = Fixture::new("separate");
@@ -756,6 +956,128 @@ fn non_source_content_and_rewritten_history_leave_the_target_clean() {
 }
 
 #[cfg(unix)]
+fn offline_report(f: &Fixture, remote: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_source-watch"))
+        .current_dir(&f.root)
+        .args(["report", "watched.json", "owner/control", "summary", "work"])
+        .env("FIXTURE", &f.root)
+        .env(
+            "PATH",
+            format!(
+                "{}:{}",
+                f.root.join("bin").display(),
+                std::env::var("PATH").unwrap()
+            ),
+        )
+        .env("GIT_CONFIG_COUNT", "2")
+        .env(
+            "GIT_CONFIG_KEY_0",
+            format!("url.file://{}.insteadOf", remote.display()),
+        )
+        .env("GIT_CONFIG_VALUE_0", "https://github.com/owner/target.git")
+        .env(
+            "GIT_CONFIG_KEY_1",
+            format!("url.file://{}.insteadOf", f.donor.display()),
+        )
+        .env("GIT_CONFIG_VALUE_1", "https://github.com/owner/source.git")
+        .output()
+        .unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn history_job_recovers_the_exact_proposal_after_both_branches_move() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (f, common) = Fixture::shared_history("history-publication");
+    put(&f.target, "protected.md", "protected target work\n");
+    let base = commit(&f.target, "protected work");
+    let remote = f.root.join("target.git");
+    success(git(
+        &f.root,
+        &[
+            "clone",
+            "--bare",
+            "--no-local",
+            f.target.to_str().unwrap(),
+            remote.to_str().unwrap(),
+        ],
+    ));
+    let path = "rslib/src/scheduler/publication.rs";
+    put(&f.donor, path, "pub const VALUE: usize = 2;\n");
+    let tip = commit(&f.donor, "proposed source");
+    let blob = success(git(&f.donor, &["rev-parse", &format!("HEAD:{path}")]));
+    put(&f.root, "source-blob", &blob);
+    success(git(&f.donor, &["config", "uploadpack.allowFilter", "true"]));
+    success(git(
+        &f.donor,
+        &["config", "uploadpack.allowAnySHA1InWant", "true"],
+    ));
+    let config = serde_json::json!([{"source":"owner/source","ref":"main","kind":"branch","mode":"history","target":"owner/target","reviewed":common,"why":"Test."}]);
+    put(&f.root, "watched.json", config.to_string());
+    put(
+        &f.root,
+        "bin/gh",
+        r#"#!/bin/sh
+set -eu
+case "$*" in
+  *'graphql'*)
+    blob=$(cat "$FIXTURE/source-blob")
+    size=$(git -C "$FIXTURE/donor" cat-file -s "$blob")
+    printf '{"b0":{"oid":"%s","byteSize":%s,"isBinary":false}}' "$blob" "$size" ;;
+  *'repos/owner/source/commits/main'*) git -C "$FIXTURE/donor" rev-parse HEAD ;;
+  *'repos/owner/target/commits/master'*) git -C "$FIXTURE/target.git" rev-parse master ;;
+  *'.default_branch'*) echo master ;;
+  *'pulls?head='*) : ;;
+  *'history/owner/source.json?ref='*)
+    for arg do case "$arg" in *'?ref='*) rev=${arg##*=} ;; esac; done
+    git -C "$FIXTURE/target.git" show "$rev:.ankiquest/source-ports/history/owner/source.json" 2>/dev/null ||
+      { echo 'gh: Not Found (HTTP 404)' >&2; exit 1; } ;;
+  *'compare/'*) echo ahead ;;
+  *'repos/owner/target/pulls'*)
+    case "$*" in *'draft=true'*) ;; *) exit 70 ;; esac
+    if [ ! -f "$FIXTURE/accept-pr" ]; then echo 'temporary PR failure' >&2; exit 1; fi
+    echo 'https://github.com/owner/target/pull/12' ;;
+  *'.has_issues'*) echo true ;;
+  *'issues?state=open'*) : ;;
+  *) echo 'unexpected offline API call' >&2; exit 1 ;;
+esac
+"#,
+    );
+    fs::set_permissions(f.root.join("bin/gh"), fs::Permissions::from_mode(0o755)).unwrap();
+    let refused = offline_report(&f, &remote);
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stdout).contains("temporary PR failure"),
+        "{}",
+        String::from_utf8_lossy(&refused.stdout)
+    );
+    let branch = "refs/heads/source-history/owner/source-bootstrap";
+    let first = success(git(&remote, &["rev-parse", branch]));
+    assert_eq!(
+        success(git(&remote, &["rev-parse", &format!("{first}^1")])),
+        base
+    );
+    assert!(!git(&remote, &["cat-file", "-e", &tip]).status.success());
+
+    commit(&f.donor, "new source work");
+    let latest = commit(&f.target, "new protected work");
+    success(git(
+        &f.target,
+        &["push", "--quiet", remote.to_str().unwrap(), "HEAD:master"],
+    ));
+    put(&f.root, "accept-pr", "yes");
+    success(offline_report(&f, &remote));
+    assert_eq!(success(git(&remote, &["rev-parse", branch])), first);
+    assert_eq!(success(git(&remote, &["rev-parse", "master"])), latest);
+    assert!(
+        fs::read_to_string(f.root.join("summary"))
+            .unwrap()
+            .contains("filtered history draft https://github.com/owner/target/pull/12")
+    );
+}
+
+#[cfg(unix)]
 #[test]
 fn retries_after_branch_creation_without_rewriting_history_or_publishing_donor_objects() {
     use std::os::unix::fs::PermissionsExt;
@@ -824,33 +1146,7 @@ esac
 "#,
     );
     fs::set_permissions(f.root.join("bin/gh"), fs::Permissions::from_mode(0o755)).unwrap();
-    let run = || {
-        Command::new(env!("CARGO_BIN_EXE_source-watch"))
-            .current_dir(&f.root)
-            .args(["report", "watched.json", "owner/control", "summary", "work"])
-            .env("FIXTURE", &f.root)
-            .env(
-                "PATH",
-                format!(
-                    "{}:{}",
-                    f.root.join("bin").display(),
-                    std::env::var("PATH").unwrap()
-                ),
-            )
-            .env("GIT_CONFIG_COUNT", "2")
-            .env(
-                "GIT_CONFIG_KEY_0",
-                format!("url.file://{}.insteadOf", remote.display()),
-            )
-            .env("GIT_CONFIG_VALUE_0", "https://github.com/owner/target.git")
-            .env(
-                "GIT_CONFIG_KEY_1",
-                format!("url.file://{}.insteadOf", f.donor.display()),
-            )
-            .env("GIT_CONFIG_VALUE_1", "https://github.com/owner/source.git")
-            .output()
-            .unwrap()
-    };
+    let run = || offline_report(&f, &remote);
     success(git(
         &f.donor,
         &["config", "uploadpack.allowFilter", "false"],

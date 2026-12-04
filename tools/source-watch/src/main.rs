@@ -5,6 +5,7 @@
 //!
 //!   source-watch matrix <forks.json> <watched.json>
 //!   source-watch preview <donor> <target> <reviewed> <tip> <owner/repo> [--patches-only]
+//!   source-watch preview-history <donor> <target> <reviewed> <tip> <owner/repo> [previous-filtered]
 //!   source-watch report <watched.json> <fallback> <summary> <workdir>
 //!   source-watch mirror <mirrors.json> <base> <summary> <workdir>
 //!   source-watch land <repo> <fallback> <title> <message> <body> <summary> <workdir> <path>=<file>...
@@ -36,6 +37,7 @@
 
 mod checkpoint;
 mod github;
+mod history_review;
 mod land;
 mod matrix;
 mod mirror;
@@ -55,12 +57,23 @@ use github::Gh;
 use watched::Apply;
 use workspace::{Checkout, Git, Role};
 
-const USAGE: &str = "usage: source-watch matrix <forks.json> <watched.json> | report <watched.json> <fallback> <summary> <workdir> | preview <donor> <target> <reviewed> <tip> <owner/repo> [--patches-only] | mirror <mirrors.json> <base> <summary> <workdir> | land <repo> <fallback> <title> <message> <body> <summary> <workdir> <path>=<file>...";
+const USAGE: &str = "usage: source-watch matrix <forks.json> <watched.json> | report <watched.json> <fallback> <summary> <workdir> | preview <donor> <target> <reviewed> <tip> <owner/repo> [--patches-only] | preview-history <donor> <target> <reviewed> <tip> <owner/repo> [previous-filtered] | mirror <mirrors.json> <base> <summary> <workdir> | land <repo> <fallback> <title> <message> <body> <summary> <workdir> <path>=<file>...";
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args.as_slice() {
+        [
+            "preview-history",
+            donor,
+            target,
+            from,
+            tip,
+            source,
+            prior @ ..,
+        ] if prior.len() <= 1 => {
+            preview_history(donor, target, from, tip, source, prior.first().copied())
+        }
         ["preview", donor, target, from, tip, source] => {
             preview(donor, target, from, tip, source, Apply::Tree)
         }
@@ -125,6 +138,34 @@ fn preview(
         },
     )?;
     println!("{}\nFiltered head: {}", proposal.body, proposal.head);
+    Ok(())
+}
+
+fn preview_history(
+    donor: &str,
+    target: &str,
+    from: &str,
+    tip: &str,
+    source: &str,
+    previous_filtered: Option<&str>,
+) -> Result<(), String> {
+    let donor = Git::new(Path::new(donor), Role::Donor);
+    let target = Git::new(Path::new(target), Role::Target);
+    let base = target.value(&["rev-parse", "HEAD"])?;
+    let github = Gh::new(None);
+    let filter = source_port::Filter {
+        source,
+        apply: Apply::Tree,
+        github: donor.has_promisor()?.then_some(&github),
+    };
+    let revision = history_review::Revision {
+        base: &base,
+        from,
+        tip,
+        previous_filtered,
+    };
+    let proposal = history_review::prepare(&donor, &target, &revision, &filter)?;
+    println!("{}\nProposed head: {}", proposal.body, proposal.head);
     Ok(())
 }
 

@@ -7,6 +7,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
+use crate::history_review::{self, Revision};
 use crate::source_port::{self, Proposal};
 use crate::watched::{Apply, Entry};
 
@@ -30,6 +31,13 @@ pub trait Workspace {
     fn lock(&self, package: &str) -> Result<(), String>;
     /// Commits every change, if any, and pushes HEAD to `branch`.
     fn push(&self, branch: &str, message: &str, push: Push) -> Result<(), String>;
+
+    fn source_history(
+        &self,
+        gh: &dyn crate::github::GitHub,
+        entry: &Entry,
+        revision: &Revision<'_>,
+    ) -> Result<Proposal, String>;
 
     fn source_head(&self, branch: &str) -> Result<Option<String>, String>;
     fn checkout_commit(&self, sha: &str) -> Result<(), String>;
@@ -196,7 +204,14 @@ impl<'a> Git<'a> {
         author: Option<(&str, &str)>,
         date: &str,
     ) -> Result<String, String> {
-        let mut args = vec!["commit-tree", tree];
+        let mut args = vec![
+            "-c",
+            "i18n.commitEncoding=UTF-8",
+            "-c",
+            "commit.gpgSign=false",
+            "commit-tree",
+            tree,
+        ];
         for parent in parents {
             args.extend(["-p", parent]);
         }
@@ -260,41 +275,7 @@ impl Checkout {
             .map(|_| ())
     }
 
-    /// Whether the work tree differs from HEAD.
-    fn changed(&self) -> Result<bool, String> {
-        Ok(!Git::new(&self.dir, Role::Target)
-            .bytes(&["status", "--porcelain"], None)?
-            .is_empty())
-    }
-}
-
-impl Workspace for Checkout {
-    fn source_head(&self, branch: &str) -> Result<Option<String>, String> {
-        let refs = Git::new(&self.dir, Role::Target).value(&[
-            "ls-remote",
-            "--refs",
-            "origin",
-            &format!("refs/heads/{branch}"),
-        ])?;
-        Ok(refs.split_whitespace().next().map(str::to_owned))
-    }
-
-    fn checkout_commit(&self, sha: &str) -> Result<(), String> {
-        if !source_port::revision(sha) {
-            return Err("invalid target parent revision".into());
-        }
-        self.git(&["fetch", "--no-tags", "--depth=1", "origin", sha])?;
-        self.git(&["checkout", "-q", "--detach", sha])
-    }
-
-    fn source_port(
-        &self,
-        gh: &dyn crate::github::GitHub,
-        entry: &Entry,
-        reviewed: &str,
-        tip: &str,
-        apply: Apply,
-    ) -> Result<Proposal, String> {
+    fn fetch_donor(&self, entry: &Entry, reviewed: &str, tip: &str) -> Result<PathBuf, String> {
         source_port::validate(&entry.source, reviewed, tip)?;
         let path = self
             .dir
@@ -325,6 +306,7 @@ impl Workspace for Checkout {
                 "fetch",
                 "-q",
                 "--filter=blob:none",
+                "--no-recurse-submodules",
                 "--no-tags",
                 "source",
                 reviewed,
@@ -332,6 +314,90 @@ impl Workspace for Checkout {
             ],
             None,
         )?;
+        Ok(path)
+    }
+
+    /// Whether the work tree differs from HEAD.
+    fn changed(&self) -> Result<bool, String> {
+        Ok(!Git::new(&self.dir, Role::Target)
+            .bytes(&["status", "--porcelain"], None)?
+            .is_empty())
+    }
+}
+
+impl Workspace for Checkout {
+    fn source_history(
+        &self,
+        gh: &dyn crate::github::GitHub,
+        entry: &Entry,
+        revision: &Revision<'_>,
+    ) -> Result<Proposal, String> {
+        let target = Git::new(&self.dir, Role::Target);
+        if !source_port::revision(revision.base) {
+            return Err("invalid protected target revision".into());
+        }
+        if target.value(&["rev-parse", "--is-shallow-repository"])? == "true" {
+            self.git(&[
+                "fetch",
+                "-q",
+                "--no-tags",
+                "--no-recurse-submodules",
+                "--unshallow",
+                "origin",
+                revision.base,
+            ])?;
+        } else {
+            self.git(&[
+                "fetch",
+                "-q",
+                "--no-tags",
+                "--no-recurse-submodules",
+                "origin",
+                revision.base,
+            ])?;
+        }
+        self.git(&["checkout", "-q", "--detach", revision.base])?;
+        let path = self.fetch_donor(entry, revision.from, revision.tip)?;
+        history_review::prepare(
+            &Git::new(&path, Role::Donor),
+            &target,
+            revision,
+            &source_port::Filter {
+                source: &entry.source,
+                apply: Apply::Tree,
+                github: Some(gh),
+            },
+        )
+    }
+
+    fn source_head(&self, branch: &str) -> Result<Option<String>, String> {
+        let refs = Git::new(&self.dir, Role::Target).value(&[
+            "ls-remote",
+            "--refs",
+            "origin",
+            &format!("refs/heads/{branch}"),
+        ])?;
+        Ok(refs.split_whitespace().next().map(str::to_owned))
+    }
+
+    fn checkout_commit(&self, sha: &str) -> Result<(), String> {
+        if !source_port::revision(sha) {
+            return Err("invalid target parent revision".into());
+        }
+        self.git(&["fetch", "--no-tags", "--depth=1", "origin", sha])?;
+        self.git(&["checkout", "-q", "--detach", sha])
+    }
+
+    fn source_port(
+        &self,
+        gh: &dyn crate::github::GitHub,
+        entry: &Entry,
+        reviewed: &str,
+        tip: &str,
+        apply: Apply,
+    ) -> Result<Proposal, String> {
+        let path = self.fetch_donor(entry, reviewed, tip)?;
+        let source = Git::new(&path, Role::Donor);
         source_port::prepare(
             &source,
             &Git::new(&self.dir, Role::Target),
