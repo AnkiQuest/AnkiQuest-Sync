@@ -1,5 +1,5 @@
 # Keeps AnkiQuest-Android on the newest org.ankiquest backend. When
-# AnkiQuest-Android-Backend's publish workflow puts a version on Maven
+# AnkiQuest/Anki-Android-Backend's publish workflow puts a version on Maven
 # Central it sends the `backend-published` repository_dispatch with the
 # version in the payload; this job opens or updates the pull request that
 # raises the version the app builds against (ankiBackend in the app's
@@ -119,9 +119,9 @@ jobs:
             exit 0
           fi
 
-          title="chore(deps): use AnkiQuest-Android-Backend $VERSION"
-          body="Raises the backend the app builds against to $VERSION, the version AnkiQuest-Android-Backend published to Maven Central (org.ankiquest:ankiquest-backend-android, ankiquest-backend-core and ankiquest-android-backend-testing)."
-          git -C app commit -q -m "$title" -m "AnkiQuest-Android-Backend published $VERSION; the app builds against it."
+          title="chore(deps): use AnkiQuest/Anki-Android-Backend $VERSION"
+          body="Raises the backend the app builds against to $VERSION, the version AnkiQuest/Anki-Android-Backend published to Maven Central (org.ankiquest:ankiquest-backend-android, ankiquest-backend-core and ankiquest-android-backend-testing)."
+          git -C app commit -q -m "$title" -m "AnkiQuest/Anki-Android-Backend published $VERSION; the app builds against it."
           if ! git -C app push -q origin backend-bump; then
             echo "::error::$repo: push failed"
             exit 1

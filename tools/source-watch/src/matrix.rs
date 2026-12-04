@@ -113,14 +113,8 @@ mod tests {
         assert_eq!(
             translations,
             [
-                (
-                    "AnkiQuest/AnkiQuest-Anki-Core-I18n",
-                    "ankitects/anki-core-i18n"
-                ),
-                (
-                    "AnkiQuest/AnkiQuest-Anki-Desktop-Ftl",
-                    "ankitects/anki-desktop-ftl"
-                )
+                ("AnkiQuest/anki-core-i18n", "ankitects/anki-core-i18n"),
+                ("AnkiQuest/anki-desktop-ftl", "ankitects/anki-desktop-ftl")
             ]
         );
     }
