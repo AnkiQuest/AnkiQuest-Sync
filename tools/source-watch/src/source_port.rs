@@ -291,10 +291,13 @@ fn changes(raw: &[u8]) -> Result<Vec<Change<'_>>, String> {
     Ok(changes)
 }
 
+type SourceEdit = (String, [String; 2]);
+
 #[derive(Default)]
 struct Review {
     applied: Vec<String>,
     manual: Vec<String>,
+    manual_edits: BTreeSet<SourceEdit>,
     excluded: BTreeMap<String, usize>,
     already: usize,
     patch: Vec<u8>,
@@ -450,6 +453,7 @@ fn apply_change(
     range: [&str; 2],
     change: &Change<'_>,
     apply: Apply,
+    inherited: &BTreeSet<SourceEdit>,
     review: &mut Review,
 ) -> Result<(), String> {
     let path = change.path;
@@ -485,6 +489,21 @@ fn apply_change(
         ],
         None,
     )?;
+    // Applying to the index never follows a working-tree symlink, invokes a
+    // source tool or leaves conflict markers. Conflicts go to human review.
+    let clean = apply == Apply::Tree
+        && target
+            .output(
+                &["apply", "--cached", "--check", "--whitespace=nowarn", "-"],
+                Some(&patch),
+            )?
+            .status
+            .success();
+    let edit = (path.to_owned(), change.blobs.map(str::to_owned));
+    if !clean && inherited.contains(&edit) {
+        // A side parent's patch will carry this exact unresolved diff.
+        return Ok(());
+    }
     // Count each added line after its hunk header, including the newline. A
     // small edit to a large existing file only contributes its new content.
     let mut in_hunk = false;
@@ -500,17 +519,7 @@ fn apply_change(
             "total selected source exceeds {MAX_DRAFT_BYTES} bytes; review a smaller range"
         ));
     }
-    // Applying to the index never follows a working-tree symlink, invokes a
-    // source tool or leaves conflict markers. Conflicts go to human review.
-    if apply == Apply::Tree
-        && target
-            .output(
-                &["apply", "--cached", "--check", "--whitespace=nowarn", "-"],
-                Some(&patch),
-            )?
-            .status
-            .success()
-    {
+    if clean {
         target.bytes(
             &["apply", "--cached", "--whitespace=nowarn", "-"],
             Some(&patch),
@@ -523,6 +532,7 @@ fn apply_change(
             ));
         }
         review.patch.extend_from_slice(&patch);
+        review.manual_edits.insert(edit);
         review.manual.push(path.to_owned());
     }
     Ok(())
@@ -585,7 +595,7 @@ fn stage(
     range: [&str; 2],
     parent: &str,
     filter: &Filter<'_>,
-    upstream_parents: &BTreeSet<String>,
+    ancestry: &MergeAncestry,
 ) -> Result<(Review, String), String> {
     let [from, tip] = range;
     let raw = donor.bytes(
@@ -605,7 +615,7 @@ fn stage(
     // An upstream merge can span thousands of ordinary upstream files. Only
     // paths changed by the fork or by the merge resolution need a source port.
     // Compare tree metadata here, before asking for any blob contents.
-    for upstream in upstream_parents {
+    for upstream in &ancestry.upstream {
         let bases = donor.output(&["merge-base", "--all", from, upstream], None)?;
         if bases.status.code() == Some(1) {
             continue; // Unrelated histories have no common version to compare.
@@ -630,6 +640,7 @@ fn stage(
             [from, tip],
             &change,
             filter.apply,
+            &ancestry.pending,
             &mut review,
         )?;
     }
@@ -687,16 +698,23 @@ fn changed_paths(donor: &Git<'_>, from: &str, to: &str) -> Result<BTreeSet<Strin
 // Find the newest already-carried revisions introduced by that side. Parents
 // appear after their children in topological order, so an older shared commit
 // is already covered when we reach it.
-fn upstream_bases(
+#[derive(Default)]
+struct MergeAncestry {
+    upstream: BTreeSet<String>,
+    pending: BTreeSet<SourceEdit>,
+}
+
+fn merge_ancestry(
     donor: &Git<'_>,
     first: &str,
     sides: &[&str],
     known: &BTreeSet<&str>,
-) -> Result<BTreeSet<String>, String> {
-    let mut bases = BTreeSet::new();
+    deferred_at: &BTreeMap<String, BTreeSet<SourceEdit>>,
+) -> Result<MergeAncestry, String> {
+    let mut ancestry = MergeAncestry::default();
     for &side in sides {
         if known.contains(side) {
-            bases.insert(side.to_owned());
+            ancestry.upstream.insert(side.to_owned());
             continue;
         }
         let history = donor.value(&[
@@ -711,15 +729,18 @@ fn upstream_bases(
         for line in history.lines() {
             let mut fields = line.split_whitespace();
             let commit = fields.next().ok_or("missing commit in source ancestry")?;
+            if let Some(edits) = deferred_at.get(commit) {
+                ancestry.pending.extend(edits.iter().cloned());
+            }
             if covered.remove(commit) {
                 covered.extend(fields);
             } else if known.contains(commit) {
-                bases.insert(commit.to_owned());
+                ancestry.upstream.insert(commit.to_owned());
                 covered.extend(fields);
             }
         }
     }
-    Ok(bases)
+    Ok(ancestry)
 }
 
 fn stage_file(target: &Git<'_>, path: &str, data: &[u8]) -> Result<(), String> {
@@ -811,6 +832,91 @@ impl Author {
     }
 }
 
+fn checkpoint_message(checkpoint: &Checkpoint) -> String {
+    format!(
+        "chore(sync): record source checkpoint for {}\n\nSource-Port-From: {}\nSource-Port-To: {}",
+        checkpoint.source, checkpoint.from, checkpoint.to
+    )
+}
+
+// Filtered commits have different IDs from their sources. Only an accepted
+// checkpoint can vouch for the original IDs in its own filtered parent range.
+// Neither a pending proposal nor an unrelated commit trailer establishes this.
+fn accepted_originals(target: &Git<'_>, base: &str) -> Result<BTreeSet<String>, String> {
+    let mut accepted = BTreeSet::new();
+    let paths = target.value(&[
+        "ls-tree",
+        "-r",
+        "--name-only",
+        base,
+        "--",
+        ".ankiquest/source-ports/checkpoints",
+    ])?;
+    if paths.is_empty() {
+        return Ok(accepted);
+    }
+    let current: BTreeSet<_> = paths.lines().collect();
+    let markers = target.watcher_log(base, "Source-Port-From: ", "%H %P")?;
+    for line in markers.lines() {
+        let Some((marker, parent)) = line.split_once(' ') else {
+            continue;
+        };
+        if !revision(parent) {
+            continue; // Generated checkpoint commits have exactly one parent.
+        }
+        let path = target.value(&[
+            "diff-tree",
+            "--no-commit-id",
+            "--name-only",
+            "--no-renames",
+            "-r",
+            parent,
+            marker,
+        ])?;
+        if !current.contains(path.as_str()) {
+            continue;
+        }
+        let Some(source) = path
+            .strip_prefix(".ankiquest/source-ports/checkpoints/")
+            .and_then(|p| p.strip_suffix(".json"))
+            .filter(|s| repo_name(s))
+        else {
+            continue;
+        };
+        let checkpoint = Checkpoint::read(
+            source,
+            &target.value(&["show", &format!("{marker}:{path}")])?,
+        )?;
+        if target.value(&["show", "-s", "--no-show-signature", "--format=%B", marker])?
+            != checkpoint_message(&checkpoint)
+        {
+            continue;
+        }
+        if !target
+            .output(
+                &["merge-base", "--is-ancestor", &checkpoint.base, parent],
+                None,
+            )?
+            .status
+            .success()
+        {
+            return Err(format!("invalid accepted checkpoint ancestry for {source}"));
+        }
+        let records = target.watcher_log(
+            &format!("{}..{parent}", checkpoint.base),
+            "Source-Port-Commit: ",
+            "%(trailers:key=Source-Port-Commit,valueonly,separator=%x2c)",
+        )?;
+        for original in records.lines().filter(|s| !s.is_empty()) {
+            if !revision(original) {
+                return Err(format!("invalid accepted source ID at {marker}"));
+            }
+            accepted.insert(original.to_owned());
+        }
+    }
+    Ok(accepted)
+}
+
 fn replay(
     donor: &Git<'_>,
     target: &Git<'_>,
@@ -849,8 +955,13 @@ fn replay(
         )?;
     }
     let history = target.value(&["rev-list", &base])?;
-    let known: BTreeSet<_> = history.lines().collect();
+    let accepted = accepted_originals(target, &base)?;
+    let known: BTreeSet<_> = history
+        .lines()
+        .chain(accepted.iter().map(String::as_str))
+        .collect();
     let mut filtered = BTreeMap::new();
+    let mut deferred_at = BTreeMap::new();
     for sha in commits.lines() {
         if !revision(sha) {
             return Err("invalid source commit ID".into());
@@ -874,15 +985,18 @@ fn replay(
             }
         }
         target.bytes(&["read-tree", &parents[0]], None)?;
-        let upstream_parents = upstream_bases(donor, originals[0], &originals[1..], &known)?;
-        let (review, file) = stage(
+        let ancestry = merge_ancestry(donor, originals[0], &originals[1..], &known, &deferred_at)?;
+        let (mut review, file) = stage(
             donor,
             target,
             [originals[0], sha],
             &parents[0],
             filter,
-            &upstream_parents,
+            &ancestry,
         )?;
+        if !review.manual_edits.is_empty() {
+            deferred_at.insert(sha.to_owned(), std::mem::take(&mut review.manual_edits));
+        }
         report.add(review, file)?;
         // A source merge may bring in side-branch changes that need manual work.
         // Carry their individual review patches through to the final draft.
@@ -945,9 +1059,7 @@ fn replay(
     )?;
     let tree = target.value(&["write-tree"])?;
     let date = donor.value(&["show", "-s", "--no-show-signature", "--format=%ai", tip])?;
-    let message = format!(
-        "chore(sync): record source checkpoint for {source}\n\nSource-Port-From: {from}\nSource-Port-To: {tip}\n"
-    );
+    let message = format!("{}\n", checkpoint_message(&checkpoint));
     let head = target.commit_tree(&tree, std::slice::from_ref(parent), &message, None, &date)?;
     Ok(Proposal {
         head,

@@ -110,7 +110,10 @@ Each draft replays individual source commits onto the target's history. It
 preserves authors, author dates, co-author credits, and the branches of a
 source merge. Commits already in the target history are skipped. When the
 source merges an upstream revision already in the target, the draft carries
-the fork's changes and any merge resolutions. Only reviewed source areas
+the fork's changes and any merge resolutions. Source revisions already
+accepted through another fork's checkpoint are also skipped. A merge keeps
+one copy of an unresolved file change already carried on a side branch.
+Only reviewed source areas
 and regular files are eligible. The donor has a separate
 object store. Before a remote blob is fetched, GitHub must identify it as text
 within that path's size limit. Its contents are checked again before staging.

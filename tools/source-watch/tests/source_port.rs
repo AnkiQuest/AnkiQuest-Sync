@@ -348,12 +348,111 @@ fn a_filtered_merge_keeps_both_parents_and_the_side_branch_review_patch() {
     }
     let path = format!("{head}:.ankiquest/source-ports/owner-source-{side}.patch");
     assert!(success(git(&f.target, &["show", &path])).contains("+side branch update"));
+    let files = success(git(
+        &f.target,
+        &[
+            "ls-tree",
+            "-r",
+            "--name-only",
+            head,
+            ".ankiquest/source-ports",
+        ],
+    ));
+    let patches: Vec<_> = files
+        .lines()
+        .filter(|name| name.ends_with(".patch"))
+        .collect();
+    assert_eq!(patches.len(), 1, "{patches:?}");
+    assert!(report.contains("1 need a human port"), "{report}");
     assert!(!git(&f.target, &["cat-file", "-e", &tip]).status.success());
 }
 
 #[test]
 fn a_merge_from_upstream_keeps_only_the_forks_own_changes() {
     check_upstream_merge(false);
+}
+
+#[test]
+fn a_second_fork_skips_only_source_commits_accepted_through_a_target_checkpoint() {
+    let f = Fixture::new("a-second-fork");
+    put(&f.donor, "rslib/src/scheduler/shared.rs", "shared\n");
+    let shared = commit(&f.donor, "implemented on both forks");
+    let mobile = f.root.join("mobile");
+    success(git(
+        &f.root,
+        &[
+            "clone",
+            "-q",
+            "--no-local",
+            f.donor.to_str().unwrap(),
+            mobile.to_str().unwrap(),
+        ],
+    ));
+    put(&mobile, "rslib/src/scheduler/mobile.rs", "mobile only\n");
+    let extra = commit(&mobile, "only on mobile");
+    success(git(
+        &f.target,
+        &[
+            "-c",
+            "user.name=github-actions[bot]",
+            "-c",
+            "user.email=41898282+github-actions[bot]@users.noreply.github.com",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            &format!("ordinary development\n\nSource-Port-Commit: {extra}"),
+        ],
+    ));
+    let original_effect = success(f.preview(&f.from, &shared, false));
+    let accepted = original_effect
+        .lines()
+        .find_map(|s| s.strip_prefix("Filtered head: "))
+        .unwrap();
+    success(git(&f.target, &["read-tree", "HEAD"]));
+    let preview_mobile = || {
+        let out = success(
+            Command::new(env!("CARGO_BIN_EXE_source-watch"))
+                .arg("preview")
+                .arg(&mobile)
+                .arg(&f.target)
+                .args([&f.from, &extra, "owner/mobile"])
+                .output()
+                .unwrap(),
+        );
+        let tip = out
+            .lines()
+            .find_map(|s| s.strip_prefix("Filtered head: "))
+            .unwrap();
+        success(git(
+            &f.target,
+            &["log", "--format=%s", &format!("HEAD..{tip}")],
+        ))
+    };
+    // An unmerged proposal in the object database grants no credit.
+    let pending = preview_mobile();
+    assert!(pending.contains("implemented on both forks") && pending.contains("only on mobile"));
+    success(git(&f.target, &["read-tree", "HEAD"]));
+    success(git(
+        &f.target,
+        &[
+            "merge",
+            "-q",
+            "--no-ff",
+            accepted,
+            "-m",
+            "accept filtered source",
+        ],
+    ));
+    let merged = preview_mobile();
+    assert!(!merged.contains("implemented on both forks"), "{merged}");
+    assert!(merged.contains("only on mobile"), "{merged}");
+    for original in [&shared, &extra] {
+        assert!(
+            !git(&f.target, &["cat-file", "-e", original])
+                .status
+                .success()
+        );
+    }
 }
 
 #[test]

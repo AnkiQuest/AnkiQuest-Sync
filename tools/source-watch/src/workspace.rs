@@ -167,6 +167,25 @@ impl<'a> Git<'a> {
             .to_owned())
     }
 
+    /// Read only the watcher's own commit records in a trusted history range.
+    pub(crate) fn watcher_log(
+        &self,
+        range: &str,
+        trailer: &str,
+        format: &str,
+    ) -> Result<String, String> {
+        self.value(&[
+            "log",
+            "--no-show-signature",
+            "--fixed-strings",
+            &format!("--committer={NAME} <{EMAIL}>"),
+            &format!("--grep={trailer}"),
+            &format!("--format={format}"),
+            range,
+            "--",
+        ])
+    }
+
     pub(crate) fn commit_tree(
         &self,
         tree: &str,
