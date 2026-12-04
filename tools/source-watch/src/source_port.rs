@@ -11,6 +11,9 @@ use crate::github::GitHub;
 use crate::watched::Apply;
 use crate::workspace::Git;
 
+#[path = "history/mod.rs"]
+pub(crate) mod history;
+
 const MAX_SOURCE_BYTES: usize = 256 * 1024;
 const MAX_ENGINE_BYTES: usize = 640 * 1024;
 const MAX_QT_SCHEDULER_BYTES: usize = 1152 * 1024;
@@ -835,12 +838,18 @@ fn coauthor_value(trailer: &[u8]) -> Option<&str> {
 
 impl Author {
     fn read(donor: &Git<'_>, sha: &str, dropped: &mut DroppedCredits) -> Result<Self, String> {
+        // A no-patch show can still read parent blobs on a merge. Asking log
+        // for just this commit reads its author and trailers from metadata.
         let metadata = donor.bytes(&[
-            "show",
-            "-s",
+            "log",
+            "-1",
+            "--no-walk",
+            "--no-use-mailmap",
             "--no-show-signature",
+            "--encoding=UTF-8",
             "--format=%an%x00%ae%x00%ai%x00%s%x00%(trailers:key=Co-authored-by,separator=%x00,key_value_separator=%x3a)",
             sha,
+            "--",
         ], None)?;
         let mut fields = metadata
             .strip_suffix(b"\n")

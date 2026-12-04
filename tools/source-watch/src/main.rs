@@ -5,6 +5,7 @@
 //!
 //!   source-watch matrix <forks.json> <watched.json>
 //!   source-watch preview <donor> <target> <reviewed> <tip> <owner/repo> [--patches-only]
+//!   source-watch preview-history <donor> <target> <reviewed> <tip> <owner/repo> [previous-filtered]
 //!   source-watch report <watched.json> <fallback> <summary> <workdir>
 //!   source-watch mirror <mirrors.json> <base> <summary> <workdir>
 //!   source-watch land <repo> <fallback> <title> <message> <body> <summary> <workdir> <path>=<file>...
@@ -15,8 +16,9 @@
 //! report acts on each entry of <watched.json> by its mode (see report.rs):
 //! an issue in its target, or in <fallback> (AnkiQuest-Sync) where the
 //! target has issues disabled, for "port"; a pull request moving the pin,
-//! prepared in the directory <workdir>, for "pin"; or a source-only draft
-//! pull request for "draft". It appends one line per
+//! prepared in the directory <workdir>, for "pin"; or a draft pull request
+//! for selected patches ("draft") or the filtered fork history ("history").
+//! It appends one line per
 //! entry to the file <summary>. Every entry is checked even when one fails;
 //! the command fails at the end, naming the failed entries. GH_TOKEN reads
 //! the sources and writes the targets' issues, branches and pull requests;
@@ -36,6 +38,7 @@
 
 mod checkpoint;
 mod github;
+mod history_review;
 mod land;
 mod matrix;
 mod mirror;
@@ -43,6 +46,7 @@ mod pin;
 mod report;
 mod source_port;
 mod watched;
+mod workflow_review;
 mod workspace;
 
 use std::env;
@@ -55,12 +59,23 @@ use github::Gh;
 use watched::Apply;
 use workspace::{Checkout, Git, Role};
 
-const USAGE: &str = "usage: source-watch matrix <forks.json> <watched.json> | report <watched.json> <fallback> <summary> <workdir> | preview <donor> <target> <reviewed> <tip> <owner/repo> [--patches-only] | mirror <mirrors.json> <base> <summary> <workdir> | land <repo> <fallback> <title> <message> <body> <summary> <workdir> <path>=<file>...";
+const USAGE: &str = "usage: source-watch matrix <forks.json> <watched.json> | report <watched.json> <fallback> <summary> <workdir> | preview <donor> <target> <reviewed> <tip> <owner/repo> [--patches-only] | preview-history <donor> <target> <reviewed> <tip> <owner/repo> [previous-filtered] | mirror <mirrors.json> <base> <summary> <workdir> | land <repo> <fallback> <title> <message> <body> <summary> <workdir> <path>=<file>...";
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args.as_slice() {
+        [
+            "preview-history",
+            donor,
+            target,
+            from,
+            tip,
+            source,
+            prior @ ..,
+        ] if prior.len() <= 1 => {
+            preview_history(donor, target, from, tip, source, prior.first().copied())
+        }
         ["preview", donor, target, from, tip, source] => {
             preview(donor, target, from, tip, source, Apply::Tree)
         }
@@ -125,6 +140,34 @@ fn preview(
         },
     )?;
     println!("{}\nFiltered head: {}", proposal.body, proposal.head);
+    Ok(())
+}
+
+fn preview_history(
+    donor: &str,
+    target: &str,
+    from: &str,
+    tip: &str,
+    source: &str,
+    previous_filtered: Option<&str>,
+) -> Result<(), String> {
+    let donor = Git::new(Path::new(donor), Role::Donor);
+    let target = Git::new(Path::new(target), Role::Target);
+    let base = target.value(&["rev-parse", "HEAD"])?;
+    let github = Gh::new(None);
+    let filter = source_port::Filter {
+        source,
+        apply: Apply::Tree,
+        github: donor.has_promisor()?.then_some(&github),
+    };
+    let revision = history_review::Revision {
+        base: &base,
+        from,
+        tip,
+        previous_filtered,
+    };
+    let proposal = history_review::prepare(&donor, &target, &revision, &filter)?;
+    println!("{}\nProposed head: {}", proposal.body, proposal.head);
     Ok(())
 }
 

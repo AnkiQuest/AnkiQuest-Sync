@@ -3,10 +3,9 @@
     "source": "JSchoreels/anki",
     "ref": "main",
     "kind": "branch",
-    "mode": "draft",
-    "apply": "tree",
+    "mode": "history",
     "target": "AnkiQuest/AnkiQuest-Anki",
-    "why": "Port FSRS-7 and RWKV source changes. The fork history contains trained models without redistribution rights.",
+    "why": "Review complete filtered FSRS-7 and RWKV source histories while excluding non-redistributable model files.",
     "reviewed": "3083f288fbfa03b35d61f2c53194bee4a3282eae"
   },
   {
@@ -22,10 +21,10 @@
     "source": "Pedrubik2000/kuma3-anki-core",
     "ref": "rwkv",
     "kind": "branch",
-    "mode": "draft",
-    "apply": "tree",
+    "mode": "history",
+    "bootstrap_after": "JSchoreels/anki",
     "target": "AnkiQuest/AnkiQuest-Anki",
-    "why": "Port kuma3's offline scheduler source. The fork history contains trained models without redistribution rights.",
+    "why": "Review the offline scheduler's complete filtered source history while excluding non-redistributable model files.",
     "reviewed": "d4f47c2e4b455695ac737608f5d6565fc9171950"
   },
   {

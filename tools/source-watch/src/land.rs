@@ -291,6 +291,14 @@ mod tests {
         fn checkout_commit(&self, _: &str) -> Result<(), String> {
             unreachable!()
         }
+        fn source_history(
+            &self,
+            _: &dyn crate::github::GitHub,
+            _: &crate::watched::Entry,
+            _: &crate::history_review::Revision<'_>,
+        ) -> Result<crate::source_port::Proposal, String> {
+            unreachable!()
+        }
         fn source_port(
             &self,
             _: &dyn crate::github::GitHub,
