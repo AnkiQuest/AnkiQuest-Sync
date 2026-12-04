@@ -96,12 +96,19 @@ mod tests {
         assert_eq!(
             merged,
             [
-                "sync/JSchoreels/anki-main",
-                "sync/Pedrubik2000/kuma3-anki-core-rwkv",
                 "sync/Pedrubik2000/kuma3-anki-backend-rwkv",
                 "sync/JSchoreels/anki-core-i18n-fsrs7-i18n"
             ]
         );
+        for (source, prerequisite) in [
+            ("JSchoreels/anki", None),
+            ("Pedrubik2000/kuma3-anki-core", Some("JSchoreels/anki")),
+        ] {
+            let entry = entries.iter().find(|entry| entry.source == source).unwrap();
+            assert!(
+                matches!(&entry.mode, Mode::History { reviewed, bootstrap_after } if crate::source_port::revision(reviewed) && bootstrap_after.as_deref() == prerequisite)
+            );
+        }
 
         // Anki's translation repositories are forks of their own, merged from ankitects
         let translations: Vec<(&str, &str)> = rows

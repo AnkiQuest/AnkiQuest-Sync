@@ -95,22 +95,76 @@ optional tag. One run at a time, never cancelled. The logic is
 
 ## Watched sources
 
-The forks' default branches also carry changes from sources that aren't our
-upstream: JSchoreels' FSRS-7 fork and its strings, open-spaced-repetition/fsrs-rs,
-kuma3's RWKV core and backend, and new upstream backend versions. Each entry in `watched.json` has a
-`mode` saying how its changes reach the fork:
+The watch follows JSchoreels’ Anki fork and its strings, the official FSRS
+library, kuma3’s RWKV core and backend, and new upstream backend versions.
+Each entry in `watched.json` has a `mode` that selects how it is updated.
 
 | Mode | Sources | What happens | Reviewed |
 |---|---|---|---|
-| `merge` | JSchoreels/anki `main`, kuma3's core `rwkv` (AnkiQuest-Anki); kuma3's backend `rwkv` (AnkiQuest/Anki-Android-Backend); JSchoreels/anki-core-i18n `fsrs7-i18n` (AnkiQuest/anki-core-i18n) | The `sync` job merges it like an upstream, on `sync/<owner>/<repo>-<ref>`, with the same pull request title, body and conflict handling. The fork's `AGENTS.md` is kept as it is. | Once the pull request is merged, the source's commits are in the fork's branch and the next run finds nothing new. No `reviewed` field. |
+| `merge` | kuma3's backend `rwkv` (AnkiQuest/Anki-Android-Backend); JSchoreels/anki-core-i18n `fsrs7-i18n` (AnkiQuest/anki-core-i18n) | The `sync` job merges it like an upstream on `sync/<owner>/<repo>-<ref>`. The fork keeps its `AGENTS.md`. | The target branch records which commits have landed. |
 | `pin` | open-spaced-repetition/fsrs-rs `main` (`fsrs` in AnkiQuest-Anki's `Cargo.toml`) | The `watch` job moves the `rev` in `Cargo.toml` to the source's head, runs `cargo update -p <package>`, pushes `sync/<owner>/<repo>-<ref>` and opens or updates one pull request, `chore(deps): bump <package> to <owner>/<repo> <commit>`. With that pull request open, it adds to its branch, so fixes pushed there stay. | The commit the fork's default branch pins. No `reviewed` field. |
-| `port` | ankidroid/Anki-Android-Backend's version (`kind: version`, a release step: see its `why`) | The `watch` job opens or updates one issue in the fork it feeds, listing the new commits or the new version. A fork with issues disabled gets the issue here, in AnkiQuest-Sync, titled with the fork's name. | `reviewed`: after porting or skipping, set it to the reported commit or version; the issue closes on the next run. |
+| `history` | JSchoreels/anki `main` and kuma3's core `rwkv` | The watcher reconstructs the complete eligible Git history, then opens a draft for review. | A merge commit preserves the filtered ancestry and its checkpoint. Closing the draft without merging stops that source. |
+| `port` | ankidroid/Anki-Android-Backend's version | A new upstream release opens or updates an issue in the fork it feeds. A fork with issues disabled gets its issue in AnkiQuest-Sync. | After porting or skipping the update, set `reviewed` to the reported version. The next run closes the issue. |
 
-A `merge` or `pin` entry closes an issue left from when it was ported. The
-first merge of a source whose commits we carried as rewritten ports brings
-its whole history and conflicts where the ports differ; resolve them on the
-branch once, and later pull requests bring only new commits. Every source is
-checked even when one fails; the job then fails, naming the failed sources.
+Both scheduler forks contain trained models without redistribution rights.
+On the first import and every subsequent update, `history` reconstructs
+eligible source trees from their common upstream history with the target.
+The source object store stays separate from the publishing clone. Known
+model object IDs are excluded throughout the history, including older
+versions. An unreviewed model path or binary stops that source for
+inspection. The watcher checks remote object metadata and source content
+before writing new objects to the publishing clone.
+Contributors keep their names, author dates and valid co-author credits.
+The draft identifies malformed credits that were omitted. Common upstream
+commits and previously reconstructed shared fork ancestry keep their identity.
+
+The watcher proposes the result against a specific target commit. For a
+clean merge, its draft includes that target and the filtered source as
+parents. For a conflict, the draft carries the filtered source side.
+Resolve the conflict against the target, verify the result, and use
+**Create a merge commit**. Squashing or rebasing loses the ancestry the
+next update checks. A pending draft keeps its original revisions and any
+human edits. A closed draft must be reopened or its reviewed history
+explicitly restored before another draft can be opened.
+
+The initial source revision comes from `reviewed` in `watched.json`.
+The accepted checkpoint at
+`.ankiquest/source-ports/history/<source-owner>/<source-repo>.json`
+records its filter version, source revisions, protected target revision
+and filtered commits. The watcher verifies the accepted filtered tip is
+reachable from the target and that the source still descends from the
+recorded revision. An older patch checkpoint cannot skip the first import.
+If the source changes the watcher's own metadata, its draft is held for inspection.
+
+The first desktop import from `JSchoreels/anki` must be reviewed and
+merged into the protected target before the first mobile draft opens.
+Compare each initial draft with the scheduler code already carried by
+AnkiQuest-Anki and review the remaining differences.
+The mobile entry's `bootstrap_after` enforces that order and lets both
+forks share the same filtered ancestors. Once both checkpoints have
+landed, subsequent updates follow their own source revisions independently.
+
+To preview the same proposal, use a separate donor object store and a complete
+checkout of the trusted target at the commit you want to review:
+
+```text
+source-watch preview-history <donor> <trusted-target> <recorded-source-sha> <source-tip-sha> <owner/repo> [previous-filtered-sha]
+```
+
+The command prints the proposal's Git ID. Its objects are available in the
+target for inspection while its refs, index and working tree stay in place.
+The checkpoint identifies both the original and the corresponding filtered
+commits. A reconstructed commit also records its source in its
+`Filtered-from` trailer. When workflows differ, the preview lists the
+changed paths and both complete workflow directory IDs. It compares the
+actual proposed branch with the protected target. A conflicting draft can
+inherit an older source workflow even if the latest source change only
+edits scheduler code. Review those differences before publishing because
+pushing a branch can start its eligible workflows.
+
+A `merge`, `pin`, `draft` or `history` entry closes an issue left from when it was ported.
+The `merge` mode applies to kuma3's backend and JSchoreels' strings. Every source is
+checked even when one fails, and the job names every failed source.
 The logic is `tools/source-watch` (also the `sync` job's matrix, `source-watch
 matrix forks.json watched.json`), a Rust tool tested by the `check` workflow.
 

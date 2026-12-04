@@ -7,13 +7,19 @@
 //!   AnkiQuest-Sync instead, titled with the target.
 //! - pin: one pull request moving the target's Cargo.toml pin to the
 //!   source's head, from the source's sync branch.
+//! - draft: propose selected source patches in a draft based on the target.
+//! - history: open a draft carrying the complete filtered source ancestry.
 //! - merge: nothing; the sync job merges the source (`matrix`).
 //!
 //! Pin and merge close an issue left from when the source was ported.
 
-use crate::github::{GitHub, Issue, LISTED_COMMITS, NewPull, short};
+use crate::checkpoint::Checkpoint;
+use crate::checkpoint::HistoryCheckpoint;
+use crate::github::{DraftState, GitHub, Issue, LISTED_COMMITS, NewPull, short};
+use crate::history_review::Revision;
 use crate::pin::{self, Bump};
-use crate::watched::{Entry, Kind, Mode, property};
+use crate::source_port;
+use crate::watched::{Apply, Entry, Kind, Mode, property};
 use crate::workspace::{Push, Workspace};
 
 /// Where an entry's issue lives.
@@ -40,6 +46,11 @@ pub fn run(gh: &impl GitHub, work: &impl Workspace, fallback: &str, entries: &[E
     for entry in entries {
         let result = match &entry.mode {
             Mode::Port { reviewed } => watch.port(entry, reviewed, &mut summary.warnings),
+            Mode::Draft { reviewed, apply } => watch.draft(entry, reviewed, *apply),
+            Mode::History {
+                reviewed,
+                bootstrap_after,
+            } => watch.history(entry, reviewed, bootstrap_after.as_deref()),
             Mode::Pin { package } => watch.pin(entry, package),
             Mode::Merge => watch.merge(entry),
         };
@@ -69,6 +80,268 @@ struct Issues {
 }
 
 impl<G: GitHub, W: Workspace> Watch<'_, G, W> {
+    fn history_checkpoint(
+        &self,
+        entry: &Entry,
+        source: &str,
+        rev: &str,
+    ) -> Result<Option<HistoryCheckpoint>, String> {
+        self.gh
+            .optional_file(&entry.target, &HistoryCheckpoint::path(source), rev)?
+            .map(|text| HistoryCheckpoint::read(source, &text))
+            .transpose()
+    }
+
+    fn history(
+        &self,
+        entry: &Entry,
+        initial: &str,
+        bootstrap_after: Option<&str>,
+    ) -> Result<String, String> {
+        let tip = self.current(entry)?;
+        source_port::validate(&entry.source, initial, &tip)?;
+        let base = self.gh.default_branch(&entry.target)?;
+        let base_head = self.gh.commit(&entry.target, &base)?;
+        if !source_port::revision(&base_head) {
+            return Err("invalid protected target head".into());
+        }
+        let checkpoint = self.history_checkpoint(entry, &entry.source, &base_head)?;
+        if checkpoint.is_none()
+            && let Some(source) = bootstrap_after
+        {
+            let Some(prior) = self.history_checkpoint(entry, source, &base_head)? else {
+                return Ok(format!(
+                    "{}: waiting for {source}'s first filtered history to merge",
+                    entry.label()
+                ));
+            };
+            if !self
+                .gh
+                .is_ancestor(&entry.target, &prior.filtered, &base_head)?
+            {
+                return Err(format!(
+                    "the accepted filtered history of {source} is missing from the target; restore it before the first import"
+                ));
+            }
+        }
+        let from = checkpoint.as_ref().map_or(initial, |c| c.to.as_str());
+        let previous = checkpoint.as_ref().map(|c| c.filtered.as_str());
+        if let Some(checkpoint) = checkpoint.as_ref() {
+            if !self
+                .gh
+                .is_ancestor(&entry.target, &checkpoint.filtered, &base_head)?
+            {
+                return Err("the recorded filtered tip is absent from target history; restore the reviewed ancestry before continuing".into());
+            }
+            if from == tip {
+                return Ok(format!("{}: filtered history is current", entry.label()));
+            }
+        }
+        if from != tip && !self.gh.is_ancestor(&entry.source, from, &tip)? {
+            return Err(
+                "the source no longer descends from the recorded revision; manual review required"
+                    .into(),
+            );
+        }
+        // The bootstrap and first follow-up can have the same raw revision.
+        // Keep their identities distinct so an accepted bootstrap cannot shadow the next change.
+        let baseline = if previous.is_some() {
+            from
+        } else {
+            "bootstrap"
+        };
+        let branch = format!("source-history/{}-{baseline}", entry.source);
+        let pending = |sha: &str| -> Result<HistoryCheckpoint, String> {
+            if !source_port::revision(sha) {
+                return Err("invalid draft revision".into());
+            }
+            let range = self
+                .history_checkpoint(entry, &entry.source, sha)?
+                .ok_or("existing history draft has no checkpoint")?;
+            if range.from != from
+                || previous.is_some_and(|p| p != range.previous_filtered)
+                || !self
+                    .gh
+                    .is_ancestor(&entry.target, &range.base, &base_head)?
+                || (range.to != tip && !self.gh.is_ancestor(&entry.source, &range.to, &tip)?)
+            {
+                return Err("existing history draft has a different baseline or has diverged; manual review required".into());
+            }
+            Ok(range)
+        };
+        if let Some(prior) = self.gh.previous_pull(&entry.target, &branch)? {
+            return match prior.state {
+                DraftState::Open => {
+                    pending(&prior.head)?;
+                    Ok(format!(
+                        "{}: filtered history awaits review in {}",
+                        entry.label(),
+                        prior.url
+                    ))
+                }
+                DraftState::Closed => Err(format!(
+                    "{} was closed without merging; reopen it or explicitly restore the reviewed filtered history",
+                    prior.url
+                )),
+                DraftState::Merged => Err(format!(
+                    "{} merged without its expected history checkpoint; restore the accepted ancestry before continuing",
+                    prior.url
+                )),
+            };
+        }
+        self.work.checkout(&entry.target, &base)?;
+        let existing = self.work.source_head(&branch)?;
+        let saved = existing.as_deref().map(pending).transpose()?;
+        let revision = Revision {
+            base: saved
+                .as_ref()
+                .map_or(base_head.as_str(), |c| c.base.as_str()),
+            from,
+            tip: saved.as_ref().map_or(tip.as_str(), |c| c.to.as_str()),
+            previous_filtered: previous,
+        };
+        let proposal = self.work.source_history(self.gh, entry, &revision)?;
+        if self.gh.commit(&entry.target, &base)? != base_head {
+            return Err(
+                "target default branch moved during filtering; retry on the current target".into(),
+            );
+        }
+        let latest = self.current(entry)?;
+        if latest != tip && !self.gh.is_ancestor(&entry.source, &tip, &latest)? {
+            return Err(
+                "source history was replaced during filtering; manual review required".into(),
+            );
+        }
+        match existing {
+            Some(sha) if sha != proposal.head => return Err(
+                "existing branch differs from the verified filtered history; review it manually"
+                    .into(),
+            ),
+            Some(_) => (),
+            None => self.work.push(&branch, "", Push::Source(proposal.head))?,
+        }
+        let new = NewPull {
+            draft: true,
+            base,
+            head: branch,
+            title: format!("chore(sync): review filtered history from {}", entry.source),
+            body: proposal.body,
+        };
+        let url = self.gh.create_pull(&entry.target, &new)?;
+        self.close(entry, &self.issues(entry)?, &format!("Moved to {url}."))?;
+        Ok(format!("{}: filtered history draft {url}", entry.label()))
+    }
+
+    fn checkpoint(&self, entry: &Entry, rev: &str) -> Result<Option<Checkpoint>, String> {
+        self.gh
+            .optional_file(&entry.target, &Checkpoint::path(&entry.source), rev)?
+            .map(|text| Checkpoint::read(&entry.source, &text))
+            .transpose()
+    }
+
+    fn pending_range(
+        &self,
+        entry: &Entry,
+        sha: &str,
+        from: &str,
+        current: &str,
+    ) -> Result<Checkpoint, String> {
+        if !source_port::revision(sha) {
+            return Err("invalid existing draft revision".into());
+        }
+        let range = self
+            .checkpoint(entry, sha)?
+            .ok_or("existing draft has no source checkpoint")?;
+        if range.from != from {
+            return Err("existing draft has a different baseline".into());
+        }
+        if range.to != current && !self.gh.is_ancestor(&entry.source, &range.to, current)? {
+            return Err(
+                "source no longer descends from the pending draft; manual review required".into(),
+            );
+        }
+        Ok(range)
+    }
+
+    fn draft(&self, entry: &Entry, initial: &str, apply: Apply) -> Result<String, String> {
+        let tip = self.current(entry)?;
+        if !source_port::revision(initial) || !source_port::revision(&tip) {
+            return Err("a draft requires full Git commit IDs".into());
+        }
+        let base = self.gh.default_branch(&entry.target)?;
+        let checkpoint = self.checkpoint(entry, &base)?;
+        let reviewed = checkpoint.as_ref().map_or(initial, |c| c.to.as_str());
+        let branch = format!("source-port/{}-{reviewed}", entry.source);
+        if let Some(prior) = self.gh.previous_pull(&entry.target, &branch)? {
+            match prior.state {
+                DraftState::Closed => {
+                    return Err(format!(
+                        "{} was closed without merging; reopen it or explicitly record the reviewed range in the target checkpoint",
+                        prior.url
+                    ));
+                }
+                DraftState::Merged => {
+                    return Err(format!(
+                        "{} merged but the target checkpoint is still {reviewed}; restore it before continuing",
+                        prior.url
+                    ));
+                }
+                DraftState::Open => {
+                    self.pending_range(entry, &prior.head, reviewed, &tip)?;
+                    self.close(
+                        entry,
+                        &self.issues(entry)?,
+                        &format!("Moved to {}.", prior.url),
+                    )?;
+                    return Ok(format!(
+                        "{}: review this baseline in {}",
+                        entry.label(),
+                        prior.url
+                    ));
+                }
+            }
+        }
+        if tip == reviewed {
+            return Ok(format!("{}: nothing new", entry.label()));
+        }
+        self.work.checkout(&entry.target, &base)?;
+        let existing = self.work.source_head(&branch)?;
+        let proposed = match &existing {
+            Some(sha) => {
+                let range = self.pending_range(entry, sha, reviewed, &tip)?;
+                if !self.gh.is_ancestor(&entry.target, &range.base, &base)? {
+                    return Err(
+                        "existing draft was not created from a target default-branch commit".into(),
+                    );
+                }
+                self.work.checkout_commit(&range.base)?;
+                range.to
+            }
+            None => tip,
+        };
+        let proposal = self
+            .work
+            .source_port(self.gh, entry, reviewed, &proposed, apply)?;
+        match existing {
+            Some(sha) if sha != proposal.head => return Err(
+                "existing branch differs from the verified filtered history; review it manually"
+                    .into(),
+            ),
+            Some(_) => (),
+            None => self.work.push(&branch, "", Push::Source(proposal.head))?,
+        }
+        let new = NewPull {
+            draft: true,
+            base,
+            head: branch,
+            title: format!("chore(sync): review source changes from {}", entry.source),
+            body: proposal.body,
+        };
+        let url = self.gh.create_pull(&entry.target, &new)?;
+        self.close(entry, &self.issues(entry)?, &format!("Moved to {url}."))?;
+        Ok(format!("{}: draft {url}", entry.label()))
+    }
+
     /// Reports one ported entry and returns its summary line.
     fn port(
         &self,
@@ -179,6 +452,7 @@ impl<G: GitHub, W: Workspace> Watch<'_, G, W> {
             }
             None => {
                 let new = NewPull {
+                    draft: false,
                     base,
                     head: branch,
                     title,
@@ -321,7 +595,8 @@ mod tests {
     use std::collections::{HashMap, HashSet};
 
     use super::*;
-    use crate::github::{Commit, Compare, Pull};
+    use crate::github::{Commit, Compare, DraftPull, Pull};
+    use crate::source_port::Proposal;
 
     const SYNC: &str = "AnkiQuest/AnkiQuest-Sync";
     const ANKI: &str = "AnkiQuest/AnkiQuest-Anki";
@@ -339,6 +614,10 @@ mod tests {
         broken: HashSet<String>,
         issues: RefCell<HashMap<String, Vec<Issue>>>,
         pulls: RefCell<HashMap<String, Pull>>,
+        drafts: HashMap<String, DraftPull>,
+        markers: HashMap<String, String>,
+        diverged: bool,
+        unrelated: HashSet<(String, String, String)>,
         writes: RefCell<Vec<String>>,
     }
 
@@ -356,6 +635,33 @@ mod tests {
     }
 
     impl GitHub for Fake {
+        fn blob_metadata(
+            &self,
+            _: &str,
+            _: &[&str],
+        ) -> Result<Vec<crate::github::BlobMetadata>, String> {
+            unreachable!()
+        }
+        fn is_ancestor(&self, repo: &str, base: &str, head: &str) -> Result<bool, String> {
+            self.check(repo)?;
+            Ok(!self.diverged
+                && !self
+                    .unrelated
+                    .contains(&(repo.into(), base.into(), head.into())))
+        }
+        fn optional_file(
+            &self,
+            repo: &str,
+            path: &str,
+            rev: &str,
+        ) -> Result<Option<String>, String> {
+            self.check(repo)?;
+            Ok(self.markers.get(&format!("{rev}:{path}")).cloned())
+        }
+        fn previous_pull(&self, repo: &str, branch: &str) -> Result<Option<DraftPull>, String> {
+            self.check(repo)?;
+            Ok(self.drafts.get(branch).cloned())
+        }
         fn commit(&self, repo: &str, rev: &str) -> Result<String, String> {
             self.check(repo)?;
             Ok(self
@@ -444,6 +750,10 @@ mod tests {
         }
 
         fn create_pull(&self, repo: &str, pull: &NewPull) -> Result<String, String> {
+            assert_eq!(
+                pull.draft,
+                pull.head.starts_with("source-port/") || pull.head.starts_with("source-history/")
+            );
             let html_url = format!("https://github.com/{repo}/pull/200");
             self.pulls.borrow_mut().insert(
                 format!("{repo}:{}", pull.head),
@@ -488,6 +798,7 @@ mod tests {
         files: RefCell<HashMap<String, String>>,
         /// The Cargo.toml every checkout starts with.
         manifest: String,
+        existing_head: Option<String>,
         log: RefCell<Vec<String>>,
     }
 
@@ -498,6 +809,47 @@ mod tests {
     }
 
     impl Workspace for Work {
+        fn source_history(
+            &self,
+            _: &dyn GitHub,
+            entry: &Entry,
+            revision: &Revision<'_>,
+        ) -> Result<Proposal, String> {
+            self.log.borrow_mut().push(format!(
+                "history {} {} {} {} {:?}",
+                entry.source,
+                revision.base,
+                revision.from,
+                revision.tip,
+                revision.previous_filtered
+            ));
+            Ok(Proposal {
+                head: "e".repeat(40),
+                body: "Complete filtered history ready for review".into(),
+            })
+        }
+        fn source_head(&self, _: &str) -> Result<Option<String>, String> {
+            Ok(self.existing_head.clone())
+        }
+        fn checkout_commit(&self, _: &str) -> Result<(), String> {
+            unreachable!()
+        }
+        fn source_port(
+            &self,
+            _: &dyn GitHub,
+            entry: &Entry,
+            from: &str,
+            to: &str,
+            apply: Apply,
+        ) -> Result<Proposal, String> {
+            self.log
+                .borrow_mut()
+                .push(format!("draft {} {from} {to} {apply:?}", entry.source));
+            Ok(Proposal {
+                head: "e".repeat(40),
+                body: "Source changes ready for review".into(),
+            })
+        }
         fn checkout(&self, repo: &str, branch: &str) -> Result<(), String> {
             let mut files = self.files.borrow_mut();
             files.clear();
@@ -554,6 +906,316 @@ mod tests {
             mode,
             ..branch(source, target, "")
         }
+    }
+
+    fn history_entry(reviewed: &str) -> Entry {
+        with_mode(
+            "owner/source",
+            ANKI,
+            Mode::History {
+                reviewed: reviewed.into(),
+                bootstrap_after: None,
+            },
+        )
+    }
+
+    fn history_marker(base: &str, from: &str, to: &str) -> HistoryCheckpoint {
+        HistoryCheckpoint {
+            source: "owner/source".into(),
+            filter: source_port::history::VERSION.into(),
+            base: base.into(),
+            from: from.into(),
+            to: to.into(),
+            previous_filtered: "6".repeat(40),
+            filtered: "7".repeat(40),
+        }
+    }
+
+    fn set_history_marker(gh: &mut Fake, head: &str, checkpoint: &HistoryCheckpoint) {
+        let path = HistoryCheckpoint::path(&checkpoint.source);
+        gh.markers
+            .insert(format!("{head}:{path}"), checkpoint.json().unwrap());
+    }
+
+    #[test]
+    fn full_history_bootstraps_even_at_the_old_checkpoint_then_requires_merged_ancestry() {
+        let source = "owner/source";
+        let base = "d".repeat(40);
+        let entry = history_entry(NEW);
+        let mut gh = Fake::default();
+        gh.heads.insert(format!("{source}@main"), NEW.into());
+        gh.heads.insert(format!("{ANKI}@master"), base.clone());
+        let legacy = Checkpoint {
+            source: source.into(),
+            from: OLD.into(),
+            to: NEW.into(),
+            base: base.clone(),
+        };
+        gh.markers.insert(
+            format!("{base}:{}", Checkpoint::path(source)),
+            legacy.json().unwrap(),
+        );
+
+        let run_once = |gh: &Fake, work: &Work| run(gh, work, SYNC, std::slice::from_ref(&entry));
+        let work = Work::default();
+        let result = run_once(&gh, &work);
+        assert!(result.failures.is_empty(), "{:?}", result.failures);
+        assert_eq!(gh.writes().len(), 1);
+        assert!(gh.writes()[0].contains("source-history/owner/source-bootstrap"));
+        assert_eq!(
+            work.log()[1],
+            format!("history {source} {base} {NEW} {NEW} None")
+        );
+
+        let accepted = history_marker(&base, NEW, NEW);
+        set_history_marker(&mut gh, &base, &accepted);
+        let work = Work::default();
+        assert!(run_once(&gh, &work).lines[0].contains("history is current"));
+        assert!(work.log().is_empty());
+        gh.unrelated
+            .insert((ANKI.into(), accepted.filtered.clone(), base.clone()));
+        assert!(
+            run_once(&gh, &work).failures[0]
+                .1
+                .contains("absent from target history")
+        );
+        assert!(work.log().is_empty());
+        gh.unrelated.clear();
+
+        let latest = "9".repeat(40);
+        gh.heads.insert(format!("{source}@main"), latest.clone());
+        gh.unrelated
+            .insert((source.into(), NEW.into(), latest.clone()));
+        assert!(
+            run_once(&gh, &work).failures[0]
+                .1
+                .contains("no longer descends")
+        );
+        assert!(work.log().is_empty());
+        gh.unrelated.clear();
+        let result = run_once(&gh, &work);
+        assert!(result.failures.is_empty(), "{:?}", result.failures);
+        assert_eq!(
+            work.log()[1],
+            format!(
+                "history {source} {base} {NEW} {latest} Some({:?})",
+                accepted.filtered
+            )
+        );
+        assert!(
+            gh.writes()
+                .last()
+                .unwrap()
+                .contains(&format!("source-history/owner/source-{NEW}"))
+        );
+    }
+
+    #[test]
+    fn full_history_holds_the_reviewed_range_and_recovers_only_a_verified_orphan_branch() {
+        let base = "d".repeat(40);
+        let head = "e".repeat(40);
+        let branch = "source-history/owner/source-bootstrap";
+        let prior = history_marker(&base, OLD, NEW);
+        let entry = history_entry(OLD);
+        let mut gh = Fake::default();
+        gh.heads.insert(format!("{ANKI}@master"), base.clone());
+        gh.heads.insert("owner/source@main".into(), "8".repeat(40));
+        set_history_marker(&mut gh, &head, &prior);
+        gh.drafts.insert(
+            branch.into(),
+            DraftPull {
+                head: head.clone(),
+                url: "existing-draft".into(),
+                state: DraftState::Open,
+            },
+        );
+        let run_once = |gh: &Fake, work: &Work| run(gh, work, SYNC, std::slice::from_ref(&entry));
+        let work = Work::default();
+        assert!(run_once(&gh, &work).lines[0].contains("awaits review in existing-draft"));
+        gh.drafts.get_mut(branch).unwrap().state = DraftState::Closed;
+        assert!(
+            run_once(&gh, &work).failures[0]
+                .1
+                .contains("was closed without merging")
+        );
+        gh.drafts.get_mut(branch).unwrap().state = DraftState::Merged;
+        assert!(
+            run_once(&gh, &work).failures[0]
+                .1
+                .contains("merged without its expected history")
+        );
+        assert!(work.log().is_empty());
+        assert!(gh.writes().is_empty());
+
+        gh.drafts.clear();
+        let work = Work {
+            existing_head: Some(head),
+            ..Work::default()
+        };
+        assert!(run_once(&gh, &work).failures.is_empty());
+        assert_eq!(
+            work.log(),
+            [
+                format!("checkout {ANKI} master"),
+                format!("history owner/source {base} {OLD} {NEW} None")
+            ]
+        );
+        assert_eq!(gh.writes().len(), 1);
+        let wrong = "1".repeat(40);
+        set_history_marker(&mut gh, &wrong, &prior);
+        let work = Work {
+            existing_head: Some(wrong),
+            ..Work::default()
+        };
+        assert!(
+            run_once(&gh, &work).failures[0]
+                .1
+                .contains("differs from the verified filtered history")
+        );
+        assert_eq!(gh.writes().len(), 1);
+    }
+
+    #[test]
+    fn unknown_full_history_checkpoints_cannot_start_a_proposal() {
+        let mut gh = Fake::default();
+        let base = "d".repeat(40);
+        gh.heads.insert(format!("{ANKI}@master"), base.clone());
+        gh.heads.insert("owner/source@main".into(), NEW.into());
+        let mut checkpoint = history_marker(&base, OLD, NEW);
+        checkpoint.filter = "unrecognized".into();
+        set_history_marker(&mut gh, &base, &checkpoint);
+        let work = Work::default();
+        let result = run(&gh, &work, SYNC, &[history_entry(OLD)]);
+        assert!(result.failures[0].1.contains("unknown filter"));
+        assert!(work.log().is_empty());
+        assert!(gh.writes().is_empty());
+    }
+
+    #[test]
+    fn mobile_bootstrap_requires_the_accepted_desktop_ancestry_then_updates_independently() {
+        let base = "d".repeat(40);
+        let entries = crate::watched::parse(&serde_json::json!([
+            {"source":"owner/desktop","ref":"main","kind":"branch","mode":"history","target":ANKI,"reviewed":OLD,"why":"Desktop first."},
+            {"source":"owner/source","ref":"main","kind":"branch","mode":"history","target":ANKI,"reviewed":OLD,"bootstrap_after":"owner/desktop","why":"Mobile."},
+        ]).to_string()).unwrap();
+        let mobile = &entries[1..];
+        let mut gh = Fake::default();
+        gh.heads.insert(format!("{ANKI}@master"), base.clone());
+        gh.heads.insert("owner/source@main".into(), NEW.into());
+        let work = Work::default();
+        assert!(run(&gh, &work, SYNC, mobile).lines[0].contains("waiting for owner/desktop"));
+        assert!(gh.writes().is_empty());
+        assert!(work.log().is_empty());
+
+        let mut desktop = history_marker(&base, OLD, OLD);
+        desktop.source = "owner/desktop".into();
+        set_history_marker(&mut gh, &base, &desktop);
+        gh.unrelated
+            .insert((ANKI.into(), desktop.filtered.clone(), base.clone()));
+        assert!(
+            run(&gh, &work, SYNC, mobile).failures[0]
+                .1
+                .contains("owner/desktop")
+        );
+        assert!(gh.writes().is_empty());
+        gh.unrelated.clear();
+        let first = run(&gh, &work, SYNC, mobile);
+        assert!(first.failures.is_empty(), "{:?}", first.failures);
+        assert!(gh.writes()[0].contains("source-history/owner/source-bootstrap"));
+
+        gh.markers.clear();
+        let previous = history_marker(&base, OLD, OLD);
+        set_history_marker(&mut gh, &base, &previous);
+        let later = run(&gh, &work, SYNC, mobile);
+        assert!(later.failures.is_empty(), "{:?}", later.failures);
+        assert!(gh.writes()[1].contains(&format!("source-history/owner/source-{OLD}")));
+    }
+
+    #[test]
+    fn source_draft_opens_once_per_reviewed_baseline_and_leaves_existing_work_alone() {
+        let mut gh = Fake::default();
+        let work = Work::default();
+        let source = "owner/source";
+        let reviewed = "a".repeat(40);
+        let tip = "b".repeat(40);
+        let entry = with_mode(
+            source,
+            ANKI,
+            Mode::Draft {
+                reviewed: reviewed.clone(),
+                apply: Apply::PatchOnly,
+            },
+        );
+        gh.heads.insert(format!("{source}@main"), tip.clone());
+        let first = run(&gh, &work, SYNC, std::slice::from_ref(&entry));
+        assert!(first.failures.is_empty());
+        assert!(first.lines[0].contains("draft https://"));
+        assert_eq!(
+            work.log(),
+            [
+                format!("checkout {ANKI} master"),
+                format!("draft {source} {reviewed} {tip} PatchOnly"),
+                format!(
+                    "push source-port/{source}-{reviewed} Source(\"{}\"): ",
+                    "e".repeat(40)
+                )
+            ]
+        );
+        let head = "e".repeat(40);
+        let branch = format!("source-port/{source}-{reviewed}");
+        let marker = Checkpoint {
+            source: source.into(),
+            from: reviewed.clone(),
+            to: tip.clone(),
+            base: "d".repeat(40),
+        }
+        .json()
+        .unwrap();
+        let marker_path = Checkpoint::path(source);
+        gh.markers
+            .insert(format!("{head}:{marker_path}"), marker.clone());
+        gh.drafts.insert(
+            branch.clone(),
+            DraftPull {
+                head: head.clone(),
+                url: "https://github.com/owner/target/pull/200".into(),
+                state: DraftState::Open,
+            },
+        );
+        gh.heads.insert(format!("{source}@main"), "c".repeat(40));
+        let second = run(&gh, &work, SYNC, std::slice::from_ref(&entry));
+        assert!(second.failures.is_empty());
+        assert!(second.lines[0].contains("review this baseline"));
+        assert_eq!(gh.writes().len(), 1);
+        assert_eq!(work.log().len(), 3);
+        gh.diverged = true;
+        assert!(
+            run(&gh, &work, SYNC, std::slice::from_ref(&entry)).failures[0]
+                .1
+                .contains("no longer descends")
+        );
+        gh.diverged = false;
+        gh.drafts.get_mut(&branch).unwrap().state = DraftState::Closed;
+        assert!(
+            run(&gh, &work, SYNC, std::slice::from_ref(&entry)).failures[0]
+                .1
+                .contains("closed without merging")
+        );
+        gh.drafts.get_mut(&branch).unwrap().state = DraftState::Merged;
+        assert!(
+            run(&gh, &work, SYNC, std::slice::from_ref(&entry)).failures[0]
+                .1
+                .contains("merged but")
+        );
+        gh.markers.insert(format!("master:{marker_path}"), marker);
+        let next = run(&gh, &work, SYNC, &[entry]);
+        assert!(next.failures.is_empty());
+        assert!(
+            gh.writes()
+                .last()
+                .unwrap()
+                .contains(&format!("source-port/{source}-{tip}"))
+        );
     }
 
     fn issue(number: u64, title: &str) -> Issue {

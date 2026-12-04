@@ -28,6 +28,14 @@ pub enum Kind {
     Version { file: String, key: String },
 }
 
+/// How selected source changes enter a draft for this target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Apply {
+    Tree,
+    PatchOnly,
+}
+
 /// How the source's changes reach the target.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "mode", rename_all = "lowercase")]
@@ -43,6 +51,15 @@ pub enum Mode {
     /// Changes need a person (porting by hand, or the release steps in
     /// `why`): the watch job opens an issue until `reviewed` is moved.
     Port { reviewed: String },
+    /// Prepare a draft from allowed source text on the target's own history.
+    /// External libraries use patch-only review because their tree differs.
+    Draft { reviewed: String, apply: Apply },
+    /// Review the fork's complete eligible trees, retaining their ancestry with a merge commit.
+    History {
+        reviewed: String,
+        /// On the first import, wait until this source's filtered tip is in the target.
+        bootstrap_after: Option<String>,
+    },
 }
 
 impl Entry {
@@ -63,11 +80,26 @@ pub fn parse(json: &str) -> Result<Vec<Entry>, String> {
         serde_json::from_str(json).map_err(|e| format!("watched.json: {e}"))?;
 
     // A merge or a pin follows commits, never a version
-    for entry in &entries {
+    for (index, entry) in entries.iter().enumerate() {
         let follows_commits = matches!(entry.mode, Mode::Port { .. }) || entry.kind == Kind::Branch;
         if !follows_commits {
             return Err(format!(
                 "watched.json: {} follows a version; only mode \"port\" can",
+                entry.label()
+            ));
+        }
+        if let Mode::History {
+            bootstrap_after: Some(source),
+            ..
+        } = &entry.mode
+            && !entries[..index].iter().any(|prior| {
+                prior.source == *source
+                    && prior.target == entry.target
+                    && matches!(prior.mode, Mode::History { .. })
+            })
+        {
+            return Err(format!(
+                "watched.json: {} must name an earlier history source on the same target in bootstrap_after",
                 entry.label()
             ));
         }

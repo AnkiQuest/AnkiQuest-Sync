@@ -13,11 +13,12 @@ pub const LOCK: &str = "Cargo.lock";
 /// inline table on the line naming its git URL, or the whole `[...]` table
 /// that line is in.
 fn table(lines: &[&str], source: &str) -> Option<(usize, usize)> {
-    let at = lines.iter().position(|line| {
-        let line = line.trim_start();
-        names(line, source) && (line.starts_with("git") || line.contains("git ="))
-    })?;
-    if lines[at].contains("rev") {
+    let at = lines.iter().position(|line| names(line, source))?;
+    // An inline dependency owns only its own revision, including when it has none.
+    if lines[at]
+        .split_once('=')
+        .is_some_and(|(_, value)| value.trim_start().starts_with('{'))
+    {
         return Some((at, at + 1));
     }
     let header = |line: &&str| line.trim_start().starts_with('[');
@@ -32,30 +33,41 @@ fn table(lines: &[&str], source: &str) -> Option<(usize, usize)> {
 /// Whether `line` has the git URL of `source`: the whole repository name,
 /// with or without `.git`, not a longer name starting with it.
 fn names(line: &str, source: &str) -> bool {
-    let url = format!("\"https://github.com/{source}");
-    line.match_indices(&url).any(|(at, _)| {
-        let rest = &line[at + url.len()..];
-        rest.starts_with('"') || rest.starts_with(".git\"") || rest.starts_with('/')
-    })
+    let Some((start, end)) = field(line, "git") else {
+        return false;
+    };
+    let url = line[start..end].trim_end_matches('/');
+    let url = url.strip_suffix(".git").unwrap_or(url);
+    url.strip_prefix("https://github.com/") == Some(source)
 }
 
-/// The byte range of the value of `rev = "<value>"` on a line.
-fn rev(line: &str) -> Option<(usize, usize)> {
-    line.match_indices("rev").find_map(|(key, _)| {
-        // A key of its own, not part of a longer word
-        let before = line[..key].chars().next_back();
-        if before.is_some_and(|c| !(c.is_whitespace() || c == '{' || c == ',')) {
+/// The quoted value assigned to a bare key, excluding comments and text inside other strings.
+fn field(line: &str, key: &str) -> Option<(usize, usize)> {
+    let mut chars = line.char_indices();
+    let mut after = 0;
+    while let Some((open, quote)) = chars.find(|(_, c)| matches!(c, '"' | '\'' | '#')) {
+        if quote == '#' {
             return None;
         }
-        let rest = &line[key + "rev".len()..];
-        let open = rest.find('"')?;
-        if rest[..open].trim() != "=" {
-            return None;
+
+        // A backslash escapes the next character only in a double-quoted TOML string.
+        let mut escaped = false;
+        let (end, _) = chars.find(|(_, c)| {
+            let closes = *c == quote && !escaped;
+            escaped = quote == '"' && *c == '\\' && !escaped;
+            closes
+        })?;
+        let prefix = line[after..open]
+            .trim_end()
+            .strip_suffix('=')
+            .and_then(|lhs| lhs.trim_end().strip_suffix(key))
+            .map(str::trim_end);
+        if prefix.is_some_and(|p| p.is_empty() || p.ends_with(['{', ','])) {
+            return Some((open + 1, end));
         }
-        let start = key + "rev".len() + open + 1;
-        let len = line[start..].find('"')?;
-        Some((start, start + len))
-    })
+        after = end + 1;
+    }
+    None
 }
 
 /// The commit `manifest` pins `source` at.
@@ -63,7 +75,7 @@ pub fn pinned(manifest: &str, source: &str) -> Option<String> {
     let lines: Vec<&str> = manifest.lines().collect();
     let (start, end) = table(&lines, source)?;
     lines[start..end].iter().find_map(|line| {
-        let (from, to) = rev(line)?;
+        let (from, to) = field(line, "rev")?;
         Some(line[from..to].to_owned())
     })
 }
@@ -74,7 +86,7 @@ pub fn set(manifest: &str, source: &str, commit: &str) -> Result<String, String>
     let borrowed: Vec<&str> = lines.iter().map(String::as_str).collect();
     let (start, end) = table(&borrowed, source)
         .ok_or_else(|| format!("{MANIFEST} has no git dependency on {source}"))?;
-    let found = (start..end).find_map(|i| rev(&lines[i]).map(|range| (i, range)));
+    let found = (start..end).find_map(|i| field(&lines[i], "rev").map(|range| (i, range)));
     let Some((i, (from, to))) = found else {
         return Err(format!("{MANIFEST} pins no commit of {source}"));
     };
@@ -182,6 +194,44 @@ fsrs = {{ git = \"https://github.com/open-spaced-repetition/fsrs-rs-extra.git\",
 "
         );
         assert_eq!(pinned(&text, "open-spaced-repetition/fsrs-rs"), None);
+    }
+
+    #[test]
+    fn only_the_git_value_owns_a_pin() {
+        let source = "open-spaced-repetition/fsrs-rs";
+        let url = format!("https://github.com/{source}");
+        let text = format!(
+            "[dependencies]\n\
+             # old = {{ git = \"{url}\", rev = \"retired\" }}\n\
+             other = {{ git = \"https://github.com/example/other\", rev = \"another\" }} # \"{url}\"\n\
+             fsrs = {{ git = \"{url}.git/\", rev = \"{OLD}\" }}\n"
+        );
+        assert_eq!(pinned(&text, source).as_deref(), Some(OLD));
+        assert_eq!(set(&text, source, NEW).unwrap(), text.replace(OLD, NEW));
+    }
+
+    #[test]
+    fn a_subpath_is_not_the_repo() {
+        let source = "open-spaced-repetition/fsrs-rs";
+        let text = format!(
+            "[dependencies]\nfsrs = {{ git = \"https://github.com/{source}/other\", rev = \"{OLD}\" }}\n"
+        );
+        assert_eq!(pinned(&text, source), None);
+    }
+
+    #[test]
+    fn a_branch_does_not_take_a_rev() {
+        let source = "open-spaced-repetition/fsrs-rs";
+        let text = format!(
+            "[dependencies]\n\
+             fsrs = {{ git = 'https://github.com/{source}', branch = 'main' }}\n\
+             other = {{ git = 'https://github.com/example/other', rev = '{OLD}' }}\n"
+        );
+        assert_eq!(pinned(&text, source), None);
+        assert_eq!(
+            set(&text, source, NEW).unwrap_err(),
+            format!("{MANIFEST} pins no commit of {source}")
+        );
     }
 
     #[test]
