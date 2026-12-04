@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Compare the workflow files on the effective review branch with the target.
+//! Compare the `.github` directory on the effective review branch with the target.
 
 use crate::github::GitHub;
 use crate::source_port::revision;
@@ -8,7 +8,9 @@ use crate::watched::Entry;
 use crate::workspace::Git;
 use serde::{Deserialize, Serialize};
 
-const DIRECTORY: &str = ".github/workflows";
+// Workflows run the local actions and scripts beside them, so the whole
+// directory is reviewed.
+const DIRECTORY: &str = ".github";
 const ABSENT: &str = "absent";
 
 #[derive(Clone, Debug, PartialEq, Eq)]

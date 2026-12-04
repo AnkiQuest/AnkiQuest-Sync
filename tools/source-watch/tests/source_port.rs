@@ -457,7 +457,7 @@ fn history_conflicts_keep_the_source_side_until_a_human_resolves_them() {
     let report = success(f.preview_history(&common, &tip, None));
     assert!(report.contains("Git found merge conflicts"), "{report}");
     assert!(report.contains(&format!("- `{path}`")), "{report}");
-    let protected_workflows = success(git(&f.target, &["rev-parse", "HEAD:.github/workflows"]));
+    let protected_workflows = success(git(&f.target, &["rev-parse", "HEAD:.github"]));
     assert!(report.contains(&format!("Target workflows `{protected_workflows}`")));
     assert!(report.contains("Proposed workflows `absent`"));
     assert!(report.contains("- `.github/workflows/trusted.yml`"));
@@ -498,15 +498,9 @@ fn history_preview_identifies_workflows_on_the_actual_clean_merge() {
     let tip = commit(&f.donor, "propose another workflow");
     let report = success(f.preview_history(&common, &tip, None));
     let head = proposed_head(&report);
-    let before = success(git(
-        &f.target,
-        &["rev-parse", &format!("{base}:.github/workflows")],
-    ));
-    let after = success(git(
-        &f.target,
-        &["rev-parse", &format!("{head}:.github/workflows")],
-    ));
-    let source = success(git(&f.donor, &["rev-parse", "HEAD:.github/workflows"]));
+    let before = success(git(&f.target, &["rev-parse", &format!("{base}:.github")]));
+    let after = success(git(&f.target, &["rev-parse", &format!("{head}:.github")]));
+    let source = success(git(&f.donor, &["rev-parse", "HEAD:.github"]));
     assert_ne!(after, source);
     assert!(report.contains(&format!("Target workflows `{before}`")));
     assert!(report.contains(&format!("Proposed workflows `{after}`")));
@@ -514,6 +508,42 @@ fn history_preview_identifies_workflows_on_the_actual_clean_merge() {
     assert!(!report.contains("- `.github/workflows/trusted.yml`"));
     assert_eq!(report, success(f.preview_history(&common, &tip, None)));
     assert_eq!(success(git(&f.target, &["rev-parse", "HEAD"])), base);
+}
+
+#[test]
+fn history_preview_identifies_changed_local_actions() {
+    // Workflows run the actions and scripts under .github, so a change there
+    // alone also needs a reviewed record.
+    let (f, common) = Fixture::shared_history("history-action-change");
+    put(
+        &f.target,
+        ".github/workflows/trusted.yml",
+        "name: current
+",
+    );
+    let base = commit(&f.target, "keep a target workflow");
+    put(
+        &f.donor,
+        ".github/actions/setup/action.yml",
+        "runs: {}
+",
+    );
+    let tip = commit(&f.donor, "change a local action");
+    let report = success(f.preview_history(&common, &tip, None));
+    let head = proposed_head(&report);
+    let before = success(git(&f.target, &["rev-parse", &format!("{base}:.github")]));
+    assert!(
+        report.contains(&format!("Target workflows `{before}`")),
+        "{report}"
+    );
+    assert!(
+        report.contains("- `.github/actions/setup/action.yml`"),
+        "{report}"
+    );
+    assert_ne!(
+        before,
+        success(git(&f.target, &["rev-parse", &format!("{head}:.github")]))
+    );
 }
 
 #[test]

@@ -27,9 +27,10 @@
 # changes that need a person (a different codebase, or a release step); one
 # open issue in the fork it feeds (in AnkiQuest-Sync, titled with the fork,
 # where the fork has issues disabled), closed once `reviewed` is updated.
-# "draft": replay the eligible source from each donor commit with its author.
-# A human reviews conflicts, removes temporary patches and uses a merge commit.
-# The target's checkpoint records the last range it accepted.
+# "history": rebuild the donor's complete history without the excluded
+# model files and open a draft. A change under .github waits for a reviewed
+# record. A human resolves conflicts and merges with a merge commit; the
+# target's checkpoint records the last accepted source revision.
 # tools/source-watch holds the logic.
 #
 # mirror (mirrors.json): branches of ours that mirror a source branch, such

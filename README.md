@@ -160,15 +160,16 @@ edits scheduler code.
 
 ### Reviewing workflow changes before a push
 
-When the proposed branch has the same `.github/workflows` tree as the
+When the proposed branch has the same `.github` tree as the
 target's current default branch, the watcher opens the draft automatically.
 When the trees differ, it holds that source before pushing or opening the
-draft. Other sources continue. GitHub can run workflows on a branch push.
+draft. Other sources continue. GitHub can run workflows on a branch push,
+and they run the actions and scripts under `.github`.
 
 1. Read the watch job summary for the changed paths, both workflow tree
    IDs and the exact revisions. Run `preview-history` with that source
    range and proposal base. In the target checkout, inspect
-   `git diff --no-ext-diff --no-textconv --no-renames <protected-commit> <proposed-commit> -- .github/workflows`.
+   `git diff --no-ext-diff --no-textconv --no-renames <protected-commit> <proposed-commit> -- .github`.
    For a conflict, this compares the source side that would be pushed.
    The value `absent` means the workflow directory is missing.
 2. Open a PR in AnkiQuest-Sync that writes the JSON record from the summary
