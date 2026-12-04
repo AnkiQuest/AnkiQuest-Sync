@@ -571,11 +571,10 @@ mod tests {
         gh.no_issues.insert(ANKI.into());
         gh.heads
             .insert("Pedrubik2000/kuma3-anki-core@rwkv".into(), "c1".into());
-        gh.heads
-            .insert("Pedrubik2000/kuma3-anki-app@rwkv".into(), NEW.into());
+        gh.heads.insert("example/anki-app@rwkv".into(), NEW.into());
         let entries = [
             branch("Pedrubik2000/kuma3-anki-core", ANKI, "c1"),
-            branch("Pedrubik2000/kuma3-anki-app", ANDROID, OLD),
+            branch("example/anki-app", ANDROID, OLD),
         ];
 
         let summary = run(&gh, &Work::default(), SYNC, &entries);
@@ -583,9 +582,7 @@ mod tests {
         assert_eq!(summary.failures, vec![]);
         assert_eq!(
             gh.writes(),
-            vec![
-                "create AnkiQuest/AnkiQuest-Android New upstream changes: Pedrubik2000/kuma3-anki-app rwkv"
-            ]
+            vec!["create AnkiQuest/AnkiQuest-Android New upstream changes: example/anki-app rwkv"]
         );
         assert_eq!(
             summary.lines[0],
@@ -597,11 +594,10 @@ mod tests {
     fn failed_entry_is_recorded_and_the_rest_run() {
         let mut gh = Fake::default();
         gh.broken.insert("JSchoreels/anki".into());
-        gh.heads
-            .insert("Pedrubik2000/kuma3-anki-app@rwkv".into(), NEW.into());
+        gh.heads.insert("example/anki-app@rwkv".into(), NEW.into());
         let entries = [
             branch("JSchoreels/anki", ANKI, "x"),
-            branch("Pedrubik2000/kuma3-anki-app", ANDROID, OLD),
+            branch("example/anki-app", ANDROID, OLD),
         ];
 
         let summary = run(&gh, &Work::default(), SYNC, &entries);
@@ -614,7 +610,7 @@ mod tests {
             )]
         );
         assert_eq!(summary.lines[0], "JSchoreels/anki rwkv: failed");
-        assert!(summary.lines[1].starts_with("Pedrubik2000/kuma3-anki-app rwkv: new"));
+        assert!(summary.lines[1].starts_with("example/anki-app rwkv: new"));
         assert_eq!(gh.writes().len(), 1);
     }
 
@@ -754,8 +750,8 @@ mod tests {
         assert!(body.contains("Upstream version is now `0.1.78` (reviewed: `0.1.77`)."));
     }
 
-    const FSRS: &str = "JSchoreels/fsrs-rs";
-    const FSRS_BRANCH: &str = "sync/JSchoreels/fsrs-rs-main";
+    const FSRS: &str = "open-spaced-repetition/fsrs-rs";
+    const FSRS_BRANCH: &str = "sync/open-spaced-repetition/fsrs-rs-main";
 
     fn manifest(commit: &str) -> String {
         format!(
@@ -811,7 +807,7 @@ mod tests {
 
         let summary = run(&gh, &work, SYNC, std::slice::from_ref(&entry));
 
-        let title = "chore(deps): bump fsrs to JSchoreels/fsrs-rs 617683ad03";
+        let title = "chore(deps): bump fsrs to open-spaced-repetition/fsrs-rs 617683ad03";
         assert_eq!(summary.failures, vec![]);
         assert_eq!(
             work.log(),
@@ -848,14 +844,14 @@ mod tests {
             format!("{ANKI}:{FSRS_BRANCH}"),
             Pull {
                 number: 9,
-                title: "chore(deps): bump fsrs to JSchoreels/fsrs-rs 1111111111".into(),
+                title: "chore(deps): bump fsrs to open-spaced-repetition/fsrs-rs 1111111111".into(),
                 html_url: format!("https://github.com/{ANKI}/pull/9"),
             },
         );
 
         let summary = run(&gh, &work, SYNC, &[entry]);
 
-        let title = "chore(deps): bump fsrs to JSchoreels/fsrs-rs 617683ad03";
+        let title = "chore(deps): bump fsrs to open-spaced-repetition/fsrs-rs 617683ad03";
         assert_eq!(summary.failures, vec![]);
         assert_eq!(
             work.log(),
