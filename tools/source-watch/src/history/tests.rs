@@ -421,3 +421,51 @@ fn partial_donor_requires_classification_before_copying_text() {
             .success()
     );
 }
+
+#[test]
+fn reading_merge_authors_never_requires_parent_file_contents() {
+    let f = Repos::new("merge-credit");
+    let upstream_blob = git(&f.donor, &["rev-parse", "HEAD:readme"]);
+    git(&f.donor, &["checkout", "-qb", "side"]);
+    fs::rename(f.donor.join("readme"), f.donor.join("from-side")).unwrap();
+    let side = f.commit("Rename upstream text");
+    git(&f.donor, &["checkout", "-q", "master"]);
+    f.file("readme", b"first parent\n");
+    let first = f.commit("Update upstream text");
+    f.file("readme", b"merge result\n");
+    git(&f.donor, &["add", "--", "readme"]);
+    let tree = git(&f.donor, &["write-tree"]);
+    let merge = git(
+        &f.donor,
+        &[
+            "commit-tree",
+            &tree,
+            "-p",
+            &first,
+            "-p",
+            &side,
+            "-m",
+            "Credit both lines",
+        ],
+    );
+    // The target already owns this upstream blob. A filtered donor can have
+    // only its tree entry, just like a donor lacking an excluded payload.
+    fs::remove_file(
+        f.donor
+            .join(".git/objects")
+            .join(&upstream_blob[..2])
+            .join(&upstream_blob[2..]),
+    )
+    .unwrap();
+    let built = f
+        .build(&f.base, &merge, None, &BTreeSet::new(), "owner/test")
+        .unwrap();
+    assert_eq!(
+        git(&f.target, &["show", "-s", "--format=%s", &built.tip]),
+        "Credit both lines"
+    );
+    assert_eq!(
+        git(&f.target, &["show", &format!("{}:readme", built.tip)]),
+        "merge result"
+    );
+}
