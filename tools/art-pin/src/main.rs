@@ -6,7 +6,8 @@
 //!   art-pin latest [<tag>]           releases JSON on stdin; prints the latest art-<N> tag, at least
 //!                                    <tag> (a dispatched release), or nothing
 //!   art-pin tag <tag>                fails unless <tag> is an art-<N> tag
-//!   art-pin verify <pin> <sums> <tag>  checks a downloaded pin file against the release's SHA256SUMS
+//!   art-pin verify <pin> <sums> <tag> <repo>  checks a pin file downloaded from release <tag> of
+//!                                    <repo> against the release's SHA256SUMS
 //!   art-pin status <new> <old>       prints "current" or "update"; <old> may not exist
 //!   art-pin title <new>              the pull request title
 //!   art-pin body <new> <old>         the pull request body
@@ -23,7 +24,7 @@ use std::{env, fs};
 use pin::Pin;
 use pr::Old;
 
-const USAGE: &str = "usage: art-pin latest [<tag>] | tag <tag> | verify <pin> <sums> <tag> | status <new> <old> | title <new> | body <new> <old>";
+const USAGE: &str = "usage: art-pin latest [<tag>] | tag <tag> | verify <pin> <sums> <tag> <repo> | status <new> <old> | title <new> | body <new> <old>";
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -57,11 +58,11 @@ fn run(args: &[&str]) -> Result<String, String> {
             Some(_) => Ok(format!("{tag}\n")),
             None => Err(format!("{tag:?} is not an art-<N> tag")),
         },
-        ["verify", pin_path, sums_path, tag] => {
+        ["verify", pin_path, sums_path, tag, repo] => {
             let pin = read(pin_path)?;
             let sums =
                 String::from_utf8(read(sums_path)?).map_err(|e| format!("{sums_path}: {e}"))?;
-            sums::verify(&pin, &sums, tag)?;
+            sums::verify(&pin, &sums, tag, repo)?;
             Ok(String::new())
         }
         ["status", new, old] => {
