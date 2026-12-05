@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The GitHub calls the watch job makes, through `gh api` (REST only).
+//! The GitHub calls the watch job makes, through `gh api`. Blob probes request metadata only.
 
 use std::process::Command;
 
 use serde::Deserialize;
 
 use crate::land::Checks;
+use crate::workflow_review::ReviewedPull;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Issue {
@@ -20,6 +21,20 @@ pub struct Pull {
     pub number: u64,
     pub title: String,
     pub html_url: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DraftState {
+    Open,
+    Merged,
+    Closed,
+}
+
+#[derive(Debug, Clone)]
+pub struct DraftPull {
+    pub url: String,
+    pub head: String,
+    pub state: DraftState,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,6 +70,15 @@ pub fn short(sha: &str) -> &str {
     &sha[..sha.len().min(SHORT_SHA)]
 }
 
+/// GitHub classifies source blobs without returning their contents.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlobMetadata {
+    pub oid: String,
+    pub byte_size: usize,
+    pub is_binary: Option<bool>,
+}
+
 pub trait GitHub {
     /// The commit a branch points at.
     fn commit(&self, repo: &str, rev: &str) -> Result<String, String>;
@@ -73,6 +97,12 @@ pub trait GitHub {
     fn default_branch(&self, repo: &str) -> Result<String, String>;
     /// The open pull request from `branch` of the same repository.
     fn open_pull(&self, repo: &str, branch: &str) -> Result<Option<Pull>, String>;
+    fn previous_pull(&self, repo: &str, branch: &str) -> Result<Option<DraftPull>, String>;
+    fn optional_file(&self, repo: &str, path: &str, rev: &str) -> Result<Option<String>, String>;
+    /// Pull requests associated with the last change to this path on the given commit.
+    fn file_pulls(&self, repo: &str, rev: &str, path: &str) -> Result<Vec<ReviewedPull>, String>;
+    fn blob_metadata(&self, repo: &str, ids: &[&str]) -> Result<Vec<BlobMetadata>, String>;
+    fn is_ancestor(&self, repo: &str, older: &str, newer: &str) -> Result<bool, String>;
     /// Opens a pull request and returns its URL.
     fn create_pull(&self, repo: &str, pull: &NewPull) -> Result<String, String>;
     fn edit_pull(&self, repo: &str, number: u64, title: &str, body: &str) -> Result<(), String>;
@@ -81,6 +111,7 @@ pub trait GitHub {
 /// What a new pull request says, and where it goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewPull {
+    pub draft: bool,
     pub base: String,
     pub head: String,
     pub title: String,
@@ -96,6 +127,16 @@ pub struct Gh {
 impl Gh {
     pub fn new(own: Option<(String, String)>) -> Gh {
         Gh { own }
+    }
+
+    fn find_pull(&self, repo: &str, branch: &str, state: &str) -> Result<Option<Pull>, String> {
+        let owner = repo.split('/').next().unwrap_or_default();
+        let path = format!("repos/{repo}/pulls?head={owner}:{branch}&state={state}");
+        let out = self.api(repo, &[&path, "--jq", ".[0] // empty"])?;
+        if out.trim().is_empty() {
+            return Ok(None);
+        }
+        serde_json::from_str(&out).map_err(|e| format!("{path}: {e}"))
     }
 
     fn api(&self, repo: &str, args: &[&str]) -> Result<String, String> {
@@ -234,13 +275,132 @@ impl GitHub for Gh {
     }
 
     fn open_pull(&self, repo: &str, branch: &str) -> Result<Option<Pull>, String> {
+        self.find_pull(repo, branch, "open")
+    }
+
+    fn previous_pull(&self, repo: &str, branch: &str) -> Result<Option<DraftPull>, String> {
+        #[derive(Deserialize)]
+        struct Revision {
+            sha: String,
+        }
+        #[derive(Deserialize)]
+        struct Prior {
+            html_url: String,
+            head: Revision,
+            state: String,
+            merged_at: Option<String>,
+        }
         let owner = repo.split('/').next().unwrap_or_default();
-        let path = format!("repos/{repo}/pulls?head={owner}:{branch}&state=open");
-        let out = self.api(repo, &[&path, "--jq", ".[0] // empty"])?;
-        if out.trim().is_empty() {
+        let path = format!(
+            "repos/{repo}/pulls?head={owner}:{branch}&state=all&sort=created&direction=desc&per_page=1"
+        );
+        let response = self.api(repo, &[&path, "--jq", ".[0] // empty"])?;
+        if response.trim().is_empty() {
             return Ok(None);
         }
-        serde_json::from_str(&out).map_err(|e| format!("{path}: {e}"))
+        let prior: Prior = serde_json::from_str(&response).map_err(|e| format!("{path}: {e}"))?;
+        let state = match (prior.state.as_str(), prior.merged_at) {
+            ("open", None) => DraftState::Open,
+            ("closed", Some(_)) => DraftState::Merged,
+            ("closed", None) => DraftState::Closed,
+            _ => return Err(format!("invalid pull request state for {}", prior.html_url)),
+        };
+        Ok(Some(DraftPull {
+            url: prior.html_url,
+            head: prior.head.sha,
+            state,
+        }))
+    }
+
+    fn optional_file(&self, repo: &str, path: &str, rev: &str) -> Result<Option<String>, String> {
+        match self.file(repo, path, rev) {
+            Ok(text) => Ok(Some(text)),
+            Err(error) if error.ends_with("(HTTP 404)") => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn file_pulls(&self, repo: &str, rev: &str, path: &str) -> Result<Vec<ReviewedPull>, String> {
+        let (owner, name) = repo
+            .split_once('/')
+            .ok_or("invalid workflow review repository")?;
+        let data = self.api(
+            repo,
+            &[
+                "graphql",
+                "-f",
+                &format!("query={}", include_str!("workflow_reviews.graphql")),
+                "-f",
+                &format!("owner={owner}"),
+                "-f",
+                &format!("name={name}"),
+                "-f",
+                &format!("oid={rev}"),
+                "-f",
+                &format!("path={path}"),
+                "--jq",
+                ".data.repository.object.history.nodes[0].associatedPullRequests.nodes // []",
+            ],
+        )?;
+        serde_json::from_str(&data).map_err(|e| format!("invalid workflow review response: {e}"))
+    }
+
+    fn blob_metadata(&self, repo: &str, ids: &[&str]) -> Result<Vec<BlobMetadata>, String> {
+        const QUERY_BATCH: usize = 64;
+        let (owner, name) = repo.split_once('/').ok_or("invalid repository name")?;
+        let mut metadata = Vec::new();
+        for batch in ids.chunks(QUERY_BATCH) {
+            let mut query = String::from(
+                "query($owner:String!,$name:String!){repository(owner:$owner,name:$name){",
+            );
+            for (index, id) in batch.iter().enumerate() {
+                if !crate::source_port::revision(id) {
+                    return Err("invalid source object ID".into());
+                }
+                query.push_str(&format!(
+                    "b{index}:object(oid:\"{id}\"){{... on Blob{{oid byteSize isBinary}}}} "
+                ));
+            }
+            query.push_str("}}");
+            let response = self.api(
+                repo,
+                &[
+                    "graphql",
+                    "-f",
+                    &format!("query={query}"),
+                    "-f",
+                    &format!("owner={owner}"),
+                    "-f",
+                    &format!("name={name}"),
+                    "--jq",
+                    ".data.repository",
+                ],
+            )?;
+            let mut result: std::collections::BTreeMap<String, Option<BlobMetadata>> =
+                serde_json::from_str(&response)
+                    .map_err(|e| format!("invalid blob metadata: {e}"))?;
+            for (index, id) in batch.iter().enumerate() {
+                let info = result
+                    .remove(&format!("b{index}"))
+                    .flatten()
+                    .ok_or("missing source blob metadata")?;
+                if info.oid != **id {
+                    return Err("source blob metadata does not match the requested ID".into());
+                }
+                metadata.push(info);
+            }
+        }
+        Ok(metadata)
+    }
+
+    fn is_ancestor(&self, repo: &str, older: &str, newer: &str) -> Result<bool, String> {
+        let path = format!("repos/{repo}/compare/{older}...{newer}");
+        let status = self.api(repo, &[&path, "--jq", ".status"])?;
+        match status.trim() {
+            "ahead" | "identical" => Ok(true),
+            "behind" | "diverged" => Ok(false),
+            value => Err(format!("{path}: unexpected comparison status {value:?}")),
+        }
     }
 
     fn create_pull(&self, repo: &str, pull: &NewPull) -> Result<String, String> {
@@ -254,6 +414,9 @@ impl GitHub for Gh {
         let mut args = vec![path.as_str()];
         for field in &fields {
             args.extend(["-f", field.as_str()]);
+        }
+        if pull.draft {
+            args.extend(["-F", "draft=true"]);
         }
         args.extend(["--jq", ".html_url"]);
         Ok(self.api(repo, &args)?.trim().to_owned())

@@ -13,12 +13,12 @@ pub const LOCK: &str = "Cargo.lock";
 /// inline table on the line naming its git URL, or the whole `[...]` table
 /// that line is in.
 fn table(lines: &[&str], source: &str) -> Option<(usize, usize)> {
-    let url = format!("\"https://github.com/{source}");
-    let at = lines.iter().position(|line| {
-        let line = line.trim_start();
-        line.contains(&url) && (line.starts_with("git") || line.contains("git ="))
-    })?;
-    if lines[at].contains("rev") {
+    let at = lines.iter().position(|line| names(line, source))?;
+    // An inline dependency owns only its own revision, including when it has none.
+    if lines[at]
+        .split_once('=')
+        .is_some_and(|(_, value)| value.trim_start().starts_with('{'))
+    {
         return Some((at, at + 1));
     }
     let header = |line: &&str| line.trim_start().starts_with('[');
@@ -30,23 +30,44 @@ fn table(lines: &[&str], source: &str) -> Option<(usize, usize)> {
     Some((start, end))
 }
 
-/// The byte range of the value of `rev = "<value>"` on a line.
-fn rev(line: &str) -> Option<(usize, usize)> {
-    line.match_indices("rev").find_map(|(key, _)| {
-        // A key of its own, not part of a longer word
-        let before = line[..key].chars().next_back();
-        if before.is_some_and(|c| !(c.is_whitespace() || c == '{' || c == ',')) {
+/// Whether `line` has the git URL of `source`: the whole repository name,
+/// with or without `.git`, not a longer name starting with it.
+fn names(line: &str, source: &str) -> bool {
+    let Some((start, end)) = field(line, "git") else {
+        return false;
+    };
+    let url = line[start..end].trim_end_matches('/');
+    let url = url.strip_suffix(".git").unwrap_or(url);
+    url.strip_prefix("https://github.com/") == Some(source)
+}
+
+/// The quoted value assigned to a bare key, excluding comments and text inside other strings.
+fn field(line: &str, key: &str) -> Option<(usize, usize)> {
+    let mut chars = line.char_indices();
+    let mut after = 0;
+    while let Some((open, quote)) = chars.find(|(_, c)| matches!(c, '"' | '\'' | '#')) {
+        if quote == '#' {
             return None;
         }
-        let rest = &line[key + "rev".len()..];
-        let open = rest.find('"')?;
-        if rest[..open].trim() != "=" {
-            return None;
+
+        // A backslash escapes the next character only in a double-quoted TOML string.
+        let mut escaped = false;
+        let (end, _) = chars.find(|(_, c)| {
+            let closes = *c == quote && !escaped;
+            escaped = quote == '"' && *c == '\\' && !escaped;
+            closes
+        })?;
+        let prefix = line[after..open]
+            .trim_end()
+            .strip_suffix('=')
+            .and_then(|lhs| lhs.trim_end().strip_suffix(key))
+            .map(str::trim_end);
+        if prefix.is_some_and(|p| p.is_empty() || p.ends_with(['{', ','])) {
+            return Some((open + 1, end));
         }
-        let start = key + "rev".len() + open + 1;
-        let len = line[start..].find('"')?;
-        Some((start, start + len))
-    })
+        after = end + 1;
+    }
+    None
 }
 
 /// The commit `manifest` pins `source` at.
@@ -54,7 +75,7 @@ pub fn pinned(manifest: &str, source: &str) -> Option<String> {
     let lines: Vec<&str> = manifest.lines().collect();
     let (start, end) = table(&lines, source)?;
     lines[start..end].iter().find_map(|line| {
-        let (from, to) = rev(line)?;
+        let (from, to) = field(line, "rev")?;
         Some(line[from..to].to_owned())
     })
 }
@@ -65,7 +86,7 @@ pub fn set(manifest: &str, source: &str, commit: &str) -> Result<String, String>
     let borrowed: Vec<&str> = lines.iter().map(String::as_str).collect();
     let (start, end) = table(&borrowed, source)
         .ok_or_else(|| format!("{MANIFEST} has no git dependency on {source}"))?;
-    let found = (start..end).find_map(|i| rev(&lines[i]).map(|range| (i, range)));
+    let found = (start..end).find_map(|i| field(&lines[i], "rev").map(|range| (i, range)));
     let Some((i, (from, to))) = found else {
         return Err(format!("{MANIFEST} pins no commit of {source}"));
     };
@@ -134,7 +155,7 @@ mod tests {
         rev = \"2c7c081b148f8c1053df33768bc99f05311cb9a0\"\n\
         \n\
         [workspace.dependencies.fsrs]\n\
-        git = \"https://github.com/JSchoreels/fsrs-rs.git\"\n\
+        git = \"https://github.com/open-spaced-repetition/fsrs-rs.git\"\n\
         rev = \"bd8932bb33d68bf0ac0e4367b154eec837f7fad2\"\n\
         \n\
         [workspace.dependencies]\n\
@@ -142,17 +163,21 @@ mod tests {
 
     #[test]
     fn reads_the_pin_in_its_table() {
-        assert_eq!(pinned(TABLE, "JSchoreels/fsrs-rs").as_deref(), Some(OLD));
+        assert_eq!(
+            pinned(TABLE, "open-spaced-repetition/fsrs-rs").as_deref(),
+            Some(OLD)
+        );
         assert_eq!(
             pinned(TABLE, "ankitects/linkcheck").as_deref(),
             Some("2c7c081b148f8c1053df33768bc99f05311cb9a0")
         );
-        assert_eq!(pinned(TABLE, "open-spaced-repetition/fsrs-rs"), None);
+        // The fork it replaced is another source
+        assert_eq!(pinned(TABLE, "JSchoreels/fsrs-rs"), None);
     }
 
     #[test]
     fn moves_only_that_pin() {
-        let moved = set(TABLE, "JSchoreels/fsrs-rs", NEW).unwrap();
+        let moved = set(TABLE, "open-spaced-repetition/fsrs-rs", NEW).unwrap();
         assert_eq!(moved, TABLE.replace(OLD, NEW));
         assert_eq!(
             pinned(&moved, "ankitects/linkcheck").as_deref(),
@@ -160,38 +185,90 @@ mod tests {
         );
     }
 
+    /// A source is matched by its whole name, not a longer one starting with it.
+    #[test]
+    fn longer_name_is_another_source() {
+        let text = format!(
+            "[dependencies]
+fsrs = {{ git = \"https://github.com/open-spaced-repetition/fsrs-rs-extra.git\", rev = \"{OLD}\" }}
+"
+        );
+        assert_eq!(pinned(&text, "open-spaced-repetition/fsrs-rs"), None);
+    }
+
+    #[test]
+    fn only_the_git_value_owns_a_pin() {
+        let source = "open-spaced-repetition/fsrs-rs";
+        let url = format!("https://github.com/{source}");
+        let text = format!(
+            "[dependencies]\n\
+             # old = {{ git = \"{url}\", rev = \"retired\" }}\n\
+             other = {{ git = \"https://github.com/example/other\", rev = \"another\" }} # \"{url}\"\n\
+             fsrs = {{ git = \"{url}.git/\", rev = \"{OLD}\" }}\n"
+        );
+        assert_eq!(pinned(&text, source).as_deref(), Some(OLD));
+        assert_eq!(set(&text, source, NEW).unwrap(), text.replace(OLD, NEW));
+    }
+
+    #[test]
+    fn a_subpath_is_not_the_repo() {
+        let source = "open-spaced-repetition/fsrs-rs";
+        let text = format!(
+            "[dependencies]\nfsrs = {{ git = \"https://github.com/{source}/other\", rev = \"{OLD}\" }}\n"
+        );
+        assert_eq!(pinned(&text, source), None);
+    }
+
+    #[test]
+    fn a_branch_does_not_take_a_rev() {
+        let source = "open-spaced-repetition/fsrs-rs";
+        let text = format!(
+            "[dependencies]\n\
+             fsrs = {{ git = 'https://github.com/{source}', branch = 'main' }}\n\
+             other = {{ git = 'https://github.com/example/other', rev = '{OLD}' }}\n"
+        );
+        assert_eq!(pinned(&text, source), None);
+        assert_eq!(
+            set(&text, source, NEW).unwrap_err(),
+            format!("{MANIFEST} pins no commit of {source}")
+        );
+    }
+
     #[test]
     fn inline_table() {
         let text = format!(
-            "[dependencies]\nfsrs = {{ git = \"https://github.com/JSchoreels/fsrs-rs.git\", rev = \"{OLD}\" }}\nprevious = {{ git = \"https://github.com/a/prev.git\", rev = \"x\" }}\n"
+            "[dependencies]\nfsrs = {{ git = \"https://github.com/open-spaced-repetition/fsrs-rs.git\", rev = \"{OLD}\" }}\nprevious = {{ git = \"https://github.com/a/prev.git\", rev = \"x\" }}\n"
         );
-        assert_eq!(pinned(&text, "JSchoreels/fsrs-rs").as_deref(), Some(OLD));
+        assert_eq!(
+            pinned(&text, "open-spaced-repetition/fsrs-rs").as_deref(),
+            Some(OLD)
+        );
         assert_eq!(pinned(&text, "a/prev").as_deref(), Some("x"));
         assert_eq!(
-            set(&text, "JSchoreels/fsrs-rs", NEW).unwrap(),
+            set(&text, "open-spaced-repetition/fsrs-rs", NEW).unwrap(),
             text.replace(OLD, NEW)
         );
     }
 
     #[test]
     fn missing_pin_is_an_error() {
-        let branch = "[dependencies.fsrs]\ngit = \"https://github.com/JSchoreels/fsrs-rs.git\"\nbranch = \"main\"\n";
-        assert_eq!(pinned(branch, "JSchoreels/fsrs-rs"), None);
+        let branch = "[dependencies.fsrs]\ngit = \"https://github.com/open-spaced-repetition/fsrs-rs.git\"\nbranch = \"main\"\n";
+        assert_eq!(pinned(branch, "open-spaced-repetition/fsrs-rs"), None);
         assert_eq!(
-            set(branch, "JSchoreels/fsrs-rs", NEW).unwrap_err(),
-            "Cargo.toml pins no commit of JSchoreels/fsrs-rs"
+            set(branch, "open-spaced-repetition/fsrs-rs", NEW).unwrap_err(),
+            "Cargo.toml pins no commit of open-spaced-repetition/fsrs-rs"
         );
         assert_eq!(
-            set("", "JSchoreels/fsrs-rs", NEW).unwrap_err(),
-            "Cargo.toml has no git dependency on JSchoreels/fsrs-rs"
+            set("", "open-spaced-repetition/fsrs-rs", NEW).unwrap_err(),
+            "Cargo.toml has no git dependency on open-spaced-repetition/fsrs-rs"
         );
     }
 
     #[test]
     fn title_and_body() {
         assert_eq!(
-            title("fsrs", "JSchoreels/fsrs-rs", NEW),
-            "chore(deps): bump fsrs to JSchoreels/fsrs-rs 0123456789"
+            title("fsrs", "open-spaced-repetition/fsrs-rs", NEW),
+            "chore(deps): bump fsrs to open-spaced-repetition/fsrs-rs 0123456789"
         );
         let commits: Vec<Commit> = (0..60)
             .map(|n| Commit {
@@ -201,11 +278,11 @@ mod tests {
             .collect();
         let b = body(&Bump {
             package: "fsrs",
-            source: "JSchoreels/fsrs-rs",
+            source: "open-spaced-repetition/fsrs-rs",
             rev: "main",
             from: OLD,
             to: NEW,
-            branch: "sync/JSchoreels/fsrs-rs-main",
+            branch: "sync/open-spaced-repetition/fsrs-rs-main",
             compare: &Compare { total: 60, commits },
         });
         assert!(b.starts_with(
@@ -214,7 +291,7 @@ mod tests {
         assert!(b.contains("60 new commits (latest 50 below)"));
         assert!(b.contains("- 1001234567 commit 10\n"));
         assert!(!b.contains("commit 9\n"));
-        assert!(b.contains("Fix what it breaks on `sync/JSchoreels/fsrs-rs-main`"));
+        assert!(b.contains("Fix what it breaks on `sync/open-spaced-repetition/fsrs-rs-main`"));
         assert!(b.ends_with("Opened by AnkiQuest/AnkiQuest-Sync."));
     }
 }
