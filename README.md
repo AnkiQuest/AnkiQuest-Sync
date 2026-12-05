@@ -156,25 +156,27 @@ target for inspection while its refs, index and working tree stay in place.
 The checkpoint identifies both the original and the corresponding filtered
 commits. A reconstructed commit also records its source in its
 `Filtered-from` trailer. When workflows differ, the preview lists the
-changed paths and both complete workflow directory IDs. It compares the
+changed paths and both held tree IDs. It compares the
 actual proposed branch with the protected target. A conflicting draft can
 inherit an older source workflow even if the latest source change only
 edits scheduler code.
 
 ### Reviewing workflow changes before a push
 
-When the proposed branch has the same `.github` tree as the
+When the proposed branch has the same `.github` and `.gitmodules` as the
 target's current default branch, the watcher opens the draft automatically.
-When the trees differ, it holds that source before pushing or opening the
+When either differs, it holds that source before pushing or opening the
 draft. Other sources continue. GitHub can run workflows on a branch push,
-and they run the actions and scripts under `.github`.
+they run the actions and scripts under `.github`, and CI checks out the
+submodules `.gitmodules` names. The record's tree ID covers both paths:
+`git ls-tree <rev> -- .github .gitmodules | git mktree`.
 
 1. Read the watch job summary for the changed paths, both workflow tree
    IDs and the exact revisions. Run `preview-history` with that source
    range and proposal base. In the target checkout, inspect
-   `git diff --no-ext-diff --no-textconv --no-renames <protected-commit> <proposed-commit> -- .github`.
+   `git diff --no-ext-diff --no-textconv --no-renames <protected-commit> <proposed-commit> -- .github .gitmodules`.
    For a conflict, this compares the source side that would be pushed.
-   The value `absent` means the workflow directory is missing.
+   The value `absent` means both paths are missing.
 2. Open a PR in AnkiQuest-Sync that writes the JSON record from the summary
    to `workflow-reviews/<target-owner>/<target-repo>/<source-owner>/<source-repo>.json`.
    Include the workflow diff for the reviewer. The record names both repositories

@@ -22,6 +22,27 @@ fn git(path: &Path, args: &[&str]) -> Output {
         .unwrap()
 }
 
+/// The ID the workflow hold records for `rev`: a tree of its `.github` and
+/// `.gitmodules` entries, as `git ls-tree <rev> -- .github .gitmodules | git mktree` gives.
+fn held(repo: &Path, rev: &str) -> String {
+    use std::io::Write;
+    use std::process::Stdio;
+    let entries = git(
+        repo,
+        &["ls-tree", "-z", rev, "--", ".github", ".gitmodules"],
+    )
+    .stdout;
+    let mut mktree = Command::new("git")
+        .current_dir(repo)
+        .args(["mktree", "-z"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    mktree.stdin.take().unwrap().write_all(&entries).unwrap();
+    success(mktree.wait_with_output().unwrap())
+}
+
 fn success(out: Output) -> String {
     assert!(
         out.status.success(),
@@ -457,7 +478,7 @@ fn history_conflicts_keep_the_source_side_until_a_human_resolves_them() {
     let report = success(f.preview_history(&common, &tip, None));
     assert!(report.contains("Git found merge conflicts"), "{report}");
     assert!(report.contains(&format!("- `{path}`")), "{report}");
-    let protected_workflows = success(git(&f.target, &["rev-parse", "HEAD:.github"]));
+    let protected_workflows = held(&f.target, "HEAD");
     assert!(report.contains(&format!("Target workflows `{protected_workflows}`")));
     assert!(report.contains("Proposed workflows `absent`"));
     assert!(report.contains("- `.github/workflows/trusted.yml`"));
@@ -498,9 +519,9 @@ fn history_preview_identifies_workflows_on_the_actual_clean_merge() {
     let tip = commit(&f.donor, "propose another workflow");
     let report = success(f.preview_history(&common, &tip, None));
     let head = proposed_head(&report);
-    let before = success(git(&f.target, &["rev-parse", &format!("{base}:.github")]));
-    let after = success(git(&f.target, &["rev-parse", &format!("{head}:.github")]));
-    let source = success(git(&f.donor, &["rev-parse", "HEAD:.github"]));
+    let before = held(&f.target, &base);
+    let after = held(&f.target, head);
+    let source = held(&f.donor, "HEAD");
     assert_ne!(after, source);
     assert!(report.contains(&format!("Target workflows `{before}`")));
     assert!(report.contains(&format!("Proposed workflows `{after}`")));
@@ -518,20 +539,14 @@ fn history_preview_identifies_changed_local_actions() {
     put(
         &f.target,
         ".github/workflows/trusted.yml",
-        "name: current
-",
+        "name: current\n",
     );
     let base = commit(&f.target, "keep a target workflow");
-    put(
-        &f.donor,
-        ".github/actions/setup/action.yml",
-        "runs: {}
-",
-    );
+    put(&f.donor, ".github/actions/setup/action.yml", "runs: {}\n");
     let tip = commit(&f.donor, "change a local action");
     let report = success(f.preview_history(&common, &tip, None));
     let head = proposed_head(&report);
-    let before = success(git(&f.target, &["rev-parse", &format!("{base}:.github")]));
+    let before = held(&f.target, &base);
     assert!(
         report.contains(&format!("Target workflows `{before}`")),
         "{report}"
@@ -540,10 +555,35 @@ fn history_preview_identifies_changed_local_actions() {
         report.contains("- `.github/actions/setup/action.yml`"),
         "{report}"
     );
-    assert_ne!(
-        before,
-        success(git(&f.target, &["rev-parse", &format!("{head}:.github")]))
+    assert_ne!(before, held(&f.target, head));
+}
+
+#[test]
+fn history_preview_identifies_changed_submodule_urls() {
+    // CI checks out the submodules .gitmodules names, so a changed URL alone
+    // also needs a reviewed record.
+    let (f, common) = Fixture::shared_history("history-gitmodules-change");
+    put(
+        &f.target,
+        ".github/workflows/trusted.yml",
+        "name: current\n",
     );
+    let base = commit(&f.target, "keep a target workflow");
+    put(
+        &f.donor,
+        ".gitmodules",
+        "[submodule \"ftl\"]\n\tpath = ftl\n\turl = https://example.com/ftl.git\n",
+    );
+    let tip = commit(&f.donor, "change a submodule URL");
+    let report = success(f.preview_history(&common, &tip, None));
+    let head = proposed_head(&report);
+    let before = held(&f.target, &base);
+    assert!(
+        report.contains(&format!("Target workflows `{before}`")),
+        "{report}"
+    );
+    assert!(report.contains("- `.gitmodules`"), "{report}");
+    assert_ne!(before, held(&f.target, head));
 }
 
 #[test]

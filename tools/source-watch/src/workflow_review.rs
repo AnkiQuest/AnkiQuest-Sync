@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Compare the `.github` directory on the effective review branch with the target.
+//! Compare the held paths (`.github` and `.gitmodules`) on the effective
+//! review branch with the target.
 
 use crate::github::GitHub;
 use crate::source_port::revision;
@@ -9,8 +10,9 @@ use crate::workspace::Git;
 use serde::{Deserialize, Serialize};
 
 // Workflows run the local actions and scripts beside them, so the whole
-// directory is reviewed.
-const DIRECTORY: &str = ".github";
+// directory is reviewed. CI checks out the submodules `.gitmodules` names,
+// so a changed submodule URL is held too.
+const HELD: [&str; 2] = [".github", ".gitmodules"];
 const ABSENT: &str = "absent";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -176,21 +178,32 @@ impl ReviewedPull {
     }
 }
 
+/// The held paths as one ID: a tree of just their root entries, so a change
+/// to either changes it. A reviewer rebuilds it with
+/// `git ls-tree <rev> -- .github .gitmodules | git mktree`.
 fn workflow_tree(repo: &Git<'_>, rev: &str) -> Result<String, String> {
-    let raw = repo.bytes(&["ls-tree", "-z", rev, "--", DIRECTORY], None)?;
+    let mut args = vec!["ls-tree", "-z", rev, "--"];
+    args.extend(HELD);
+    let raw = repo.bytes(&args, None)?;
     if raw.is_empty() {
         return Ok(ABSENT.into());
     }
-    let entry = std::str::from_utf8(&raw).map_err(|_| "invalid workflow directory entry")?;
-    let (meta, path) = entry
-        .split_once('\t')
-        .ok_or("missing workflow directory name")?;
-    let oid = meta
-        .split_ascii_whitespace()
-        .last()
-        .ok_or("missing workflow tree ID")?;
-    if path.strip_suffix('\0') != Some(DIRECTORY) || !revision(oid) {
-        return Err("invalid workflow directory".into());
+    for entry in raw.split(|b| *b == 0).filter(|entry| !entry.is_empty()) {
+        let entry = std::str::from_utf8(entry).map_err(|_| "invalid held path entry")?;
+        let (meta, path) = entry.split_once('\t').ok_or("missing held path name")?;
+        let oid = meta
+            .split_ascii_whitespace()
+            .last()
+            .ok_or("missing held path ID")?;
+        if !HELD.contains(&path) || !revision(oid) {
+            return Err("invalid held path".into());
+        }
+    }
+    let out = repo.bytes(&["mktree", "-z"], Some(&raw))?;
+    let oid = String::from_utf8(out).map_err(|_| "invalid held tree ID")?;
+    let oid = oid.trim();
+    if !revision(oid) {
+        return Err("invalid held tree ID".into());
     }
     Ok(oid.into())
 }
@@ -216,7 +229,8 @@ pub(crate) fn compare(
             base,
             head,
             "--",
-            DIRECTORY,
+            HELD[0],
+            HELD[1],
         ],
         None,
     )?;
