@@ -1,18 +1,24 @@
-# Keeps every consumer of AnkiQuest-Art on its latest release. Each consumer
+# Keeps every consumer of the Art releases on the latest one. Each consumer
 # in art-consumers.json carries the release's pin file, ankiquest-art.json, at
 # its root. Where it differs from the release's, the job pushes
-# a commit "chore(art): use AnkiQuest-Art <tag>" replacing only that file
+# a commit "chore(art): use Art release <tag>" replacing only that file
 # straight to the default branch as a fast-forward: the art was reviewed in
-# AnkiQuest-Art, and the token's account bypasses the branch's ruleset. A
+# the repository that released it, and the token's account bypasses the branch's ruleset. A
 # refused push is tried once more on the latest branch; refused again, the
 # commit goes to branch art-release and one pull request with auto-merge on,
 # and the job summary says so. A later run merges that pull request with
 # the account's pull request bypass once its checks pass. Nothing is
 # force-pushed. `source-watch land` does this.
 #
-# Runs on the `art-released` repository_dispatch that AnkiQuest-Art's release
-# workflow sends (client payload {"tag": "art-<N>"}), every three hours as
-# a fallback, and on demand with an optional tag (empty: the latest release).
+# Runs on the `art-released` repository_dispatch that the release workflow
+# sends (client payload {"tag": "art-<N>", "repository": "<owner>/<name>"};
+# AnkiQuest-Art's sent no repository), every three hours as a fallback, and
+# on demand with an optional tag (empty: the latest release).
+#
+# ART_REPOS lists the repositories that publish Art releases. Art moved from
+# AnkiQuest-Art to AnkiQuest/ankiquest.github.io, which carries on the
+# art-<N> numbering, so the latest release is the highest tag of either. The
+# pin file names the repository it was released from.
 #
 # tools/art-pin holds the logic: the latest tag, checking the pin file
 # against the release's SHA256SUMS, comparing and the pull request text.
@@ -21,7 +27,7 @@
 # and write on every repository in art-consumers.json (Pull requests write for
 # the fallback and its auto-merge). Its account is a bypass actor of each
 # consumer's default-branch ruleset.
-name: Pin AnkiQuest-Art releases
+name: Pin Art releases
 
 on:
   repository_dispatch:
@@ -54,6 +60,7 @@ jobs:
     timeout-minutes: 15
     env:
       GH_TOKEN: ${{ secrets.FORK_SYNC_TOKEN }}
+      ART_REPOS: AnkiQuest/ankiquest.github.io AnkiQuest/AnkiQuest-Art
     steps:
       - name: Require the sync token
         run: |
@@ -73,31 +80,57 @@ jobs:
           echo "$PWD/tools/art-pin/target/release" >> "$GITHUB_PATH"
           echo "$PWD/tools/source-watch/target/release" >> "$GITHUB_PATH"
 
-      # tag: the requested release; otherwise the latest, at least the dispatched one
+      # tag: the requested release; otherwise the latest of every repository,
+      # at least the dispatched one. repo: the repository that released it.
       - name: Find the release
         id: release
         env:
           REQUESTED: ${{ inputs.tag }}
           DISPATCHED: ${{ github.event.client_payload.tag }}
+          DISPATCHED_REPO: ${{ github.event.client_payload.repository }}
         run: |
+          tag=""
+          repo=""
           if [ -n "$REQUESTED" ]; then
             tag=$(art-pin tag "$REQUESTED")
+            for candidate in $ART_REPOS; do
+              if gh release view "$tag" --repo "$candidate" > /dev/null 2>&1; then
+                repo=$candidate
+                break
+              fi
+            done
+            if [ -z "$repo" ]; then
+              echo "::error::No repository in ART_REPOS has release $tag."
+              exit 1
+            fi
           else
-            tag=$(gh api --paginate repos/AnkiQuest/AnkiQuest-Art/releases | art-pin latest "$DISPATCHED")
+            for candidate in $ART_REPOS; do
+              at_least=""
+              if [ "$candidate" = "${DISPATCHED_REPO:-AnkiQuest/AnkiQuest-Art}" ]; then
+                at_least=$DISPATCHED
+              fi
+              found=$(gh api --paginate "repos/$candidate/releases" | art-pin latest "$at_least")
+              if [ -n "$found" ] && { [ -z "$tag" ] || [ "${found#art-}" -gt "${tag#art-}" ]; }; then
+                tag=$found
+                repo=$candidate
+              fi
+            done
           fi
           if [ -z "$tag" ]; then
-            echo "AnkiQuest-Art has no art-* release yet" >> "$GITHUB_STEP_SUMMARY"
+            echo "No repository in ART_REPOS has an art-* release yet" >> "$GITHUB_STEP_SUMMARY"
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "repo=$repo" >> "$GITHUB_OUTPUT"
 
       - name: Download and check the pin file
         if: steps.release.outputs.tag != ''
         env:
           TAG: ${{ steps.release.outputs.tag }}
+          REPO: ${{ steps.release.outputs.repo }}
         run: |
-          gh release download "$TAG" --repo AnkiQuest/AnkiQuest-Art --dir release \
+          gh release download "$TAG" --repo "$REPO" --dir release \
             --pattern ankiquest-art.json --pattern SHA256SUMS
-          art-pin verify release/ankiquest-art.json release/SHA256SUMS "$TAG"
+          art-pin verify release/ankiquest-art.json release/SHA256SUMS "$TAG" "$REPO"
 
       # source-watch land pushes to the default branch, or falls back to the
       # art-release pull request with auto-merge; git authenticates through gh
@@ -105,6 +138,7 @@ jobs:
         if: steps.release.outputs.tag != ''
         env:
           TAG: ${{ steps.release.outputs.tag }}
+          REPO: ${{ steps.release.outputs.repo }}
         run: |
           gh auth setup-git
           new="$PWD/release/ankiquest-art.json"
@@ -122,7 +156,7 @@ jobs:
             { art-pin body "$new" "$old"; echo; echo "AnkiQuest-Sync pushes pin updates to $branch directly. It opened this pull request because the push was refused; a later run of AnkiQuest-Sync merges it once its checks pass."; } > body.md
 
             source-watch land "$repo" art-release "$title" \
-              "The pin file of AnkiQuest/AnkiQuest-Art release $TAG." \
+              "The pin file of $REPO release $TAG." \
               body.md "$GITHUB_STEP_SUMMARY" "$RUNNER_TEMP/land" \
               "ankiquest-art.json=$new" || failed=1
           done

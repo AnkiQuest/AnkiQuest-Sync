@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::pin::{ART_REPO, FILE, Pin};
+use crate::pin::{FILE, Pin};
 
 /// The pin file on a consumer's default branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,7 +52,7 @@ pub fn status(new: &[u8], old: Option<&[u8]>) -> Status {
 }
 
 pub fn title(new: &Pin) -> String {
-    format!("chore(art): use AnkiQuest-Art {}", tag(new))
+    format!("chore(art): use Art release {}", tag(new))
 }
 
 /// The pull request body: the old and new tag, the Art commits between
@@ -65,15 +65,16 @@ pub fn body(new: &Pin, old: &Old) -> String {
         Old::Pinned(Pin { tag: None, .. }) => "no release (`tag` is null)".to_owned(),
         Old::Pinned(Pin { tag: Some(t), .. }) => format!("`{t}`"),
     };
+    let repo = new.repository();
     let mut out = format!(
-        "Moves `{FILE}` from {from} to [`{new_tag}`](https://github.com/{ART_REPO}/releases/tag/{new_tag}).\n\n"
+        "Moves `{FILE}` from {from} to [`{new_tag}`](https://github.com/{repo}/releases/tag/{new_tag}).\n\n"
     );
 
     out.push_str(&commits(new, old));
     out.push_str("\n\n");
     out.push_str(&assets(new, old));
     out.push_str(&format!(
-        "\nBuilt by {ART_REPO}'s release workflow from art reviewed there. Change the art there, not here.\n\nOpened by AnkiQuest/AnkiQuest-Sync.\n"
+        "\nBuilt by {repo}'s release workflow from art reviewed there. Change the art there, not here.\n\nOpened by AnkiQuest/AnkiQuest-Sync.\n"
     ));
     out
 }
@@ -84,6 +85,8 @@ fn tag(pin: &Pin) -> &str {
 
 /// The Art commit range, as a compare link where both ends are known.
 fn commits(new: &Pin, old: &Old) -> String {
+    // The new repository holds the old commits too: Art's history moved with it.
+    let repo = new.repository();
     let new_commit = new.commit.as_deref().unwrap_or_default();
     let old_commit = match old {
         Old::Pinned(pin) => pin.commit.as_deref(),
@@ -91,8 +94,8 @@ fn commits(new: &Pin, old: &Old) -> String {
     };
     match old_commit {
         Some(c) if c == new_commit => format!("Same Art commit, `{}`.", short(c)),
-        Some(c) => format!("Art changes: https://github.com/{ART_REPO}/compare/{c}...{new_commit}"),
-        None => format!("Art commit: https://github.com/{ART_REPO}/commit/{new_commit}"),
+        Some(c) => format!("Art changes: https://github.com/{repo}/compare/{c}...{new_commit}"),
+        None => format!("Art commit: https://github.com/{repo}/commit/{new_commit}"),
     }
 }
 
@@ -142,6 +145,7 @@ mod tests {
 
     fn pin(tag: Option<&str>, commit: Option<&str>, assets: &[(&str, &str)]) -> Pin {
         Pin {
+            repository: None,
             tag: tag.map(str::to_owned),
             commit: commit.map(str::to_owned),
             assets: assets
@@ -176,7 +180,7 @@ mod tests {
     fn titles() {
         assert_eq!(
             title(&pin(Some("art-13"), None, &[])),
-            "chore(art): use AnkiQuest-Art art-13"
+            "chore(art): use Art release art-13"
         );
     }
 

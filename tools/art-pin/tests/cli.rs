@@ -10,6 +10,9 @@ use std::process::{Command, Stdio};
 
 const BIN: &str = env!("CARGO_BIN_EXE_art-pin");
 
+/// The repository that published the fixtures, which name none.
+const ART: &str = "AnkiQuest/AnkiQuest-Art";
+
 fn fixture(name: &str) -> String {
     let path: PathBuf = [env!("CARGO_MANIFEST_DIR"), "tests", "fixtures", name]
         .iter()
@@ -75,11 +78,15 @@ fn tag_check() {
 #[test]
 fn verifies_release() {
     let (pin, sums) = (fixture("art-13.json"), fixture("SHA256SUMS"));
-    assert!(run(&["verify", &pin, &sums, "art-13"], None).0);
-    assert!(!run(&["verify", &pin, &sums, "art-12"], None).0);
+    let verify = |pin: &str, tag: &str, repo: &str| run(&["verify", pin, &sums, tag, repo], None).0;
+    assert!(verify(&pin, "art-13", ART));
+    assert!(!verify(&pin, "art-12", ART));
+
+    // The pin names no repository, so it is not a release of another one
+    assert!(!verify(&pin, "art-13", "AnkiQuest/ankiquest.github.io"));
 
     // The consumer's art-12 file is not what SHA256SUMS lists
-    assert!(!run(&["verify", &fixture("art-12.json"), &sums, "art-12"], None).0);
+    assert!(!verify(&fixture("art-12.json"), "art-12", ART));
 }
 
 #[test]
@@ -110,7 +117,7 @@ fn missing_file_needs_update() {
 #[test]
 fn title() {
     let (_, out) = run(&["title", &fixture("art-13.json")], None);
-    assert_eq!(out, "chore(art): use AnkiQuest-Art art-13\n");
+    assert_eq!(out, "chore(art): use Art release art-13\n");
 }
 
 #[test]

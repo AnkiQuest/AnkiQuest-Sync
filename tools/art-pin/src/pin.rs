@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The pin file, `ankiquest-art.json`, and AnkiQuest-Art's release tags.
+//! The pin file, `ankiquest-art.json`, and the Art release tags.
 
 use std::collections::BTreeMap;
 
@@ -9,8 +9,12 @@ use serde::Deserialize;
 /// The pin file's name, at each consumer's root and among a release's assets.
 pub const FILE: &str = "ankiquest-art.json";
 
-/// The repository that publishes the releases.
-pub const ART_REPO: &str = "AnkiQuest/AnkiQuest-Art";
+/// The repository of a pin that names none: AnkiQuest-Art published every
+/// release before the pin named its repository.
+pub const DEFAULT_REPO: &str = "AnkiQuest/AnkiQuest-Art";
+
+/// The organisation every release repository belongs to.
+const OWNER: &str = "AnkiQuest";
 
 /// Every asset a release's pin file lists.
 pub const ASSETS: [&str; 6] = [
@@ -25,7 +29,7 @@ pub const ASSETS: [&str; 6] = [
 /// The release index of the companion packs; a release lists it with its packs or not at all.
 pub const PACKS_INDEX: &str = "packs.json";
 
-/// A companion pack is `pack-<id>.zip`, `<id>` as AnkiQuest-Art's docs/packs.md defines it.
+/// A companion pack is `pack-<id>.zip`, `<id>` as Art's docs/packs.md defines it.
 const PACK_PREFIX: &str = "pack-";
 const PACK_SUFFIX: &str = ".zip";
 const PACK_ID_MAX: usize = 32;
@@ -37,6 +41,8 @@ pub const SHA256_LEN: usize = 64;
 /// A pin file. Before the first release, a consumer's has `"tag": null`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Pin {
+    #[serde(default)]
+    pub repository: Option<String>,
     pub tag: Option<String>,
     pub commit: Option<String>,
     #[serde(default)]
@@ -48,6 +54,11 @@ impl Pin {
         serde_json::from_slice(text).map_err(|e| format!("{FILE}: {e}"))
     }
 
+    /// The repository that published the release.
+    pub fn repository(&self) -> &str {
+        self.repository.as_deref().unwrap_or(DEFAULT_REPO)
+    }
+
     /// Checks a release's pin file: a release tag, a commit, and a hash
     /// for every asset and nothing else.
     pub fn check_release(&self) -> Result<(), String> {
@@ -56,6 +67,13 @@ impl Pin {
         };
         if tag_number(tag).is_none() {
             return Err(format!("{FILE}: {tag:?} is not an art-<N> tag"));
+        }
+
+        if !is_repository(self.repository()) {
+            return Err(format!(
+                "{FILE}: repository {:?} is not AnkiQuest/<name>",
+                self.repository()
+            ));
         }
 
         let commit = self.commit.as_deref().unwrap_or_default();
@@ -128,6 +146,22 @@ fn is_pack(name: &str) -> bool {
         && bytes.all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_'))
 }
 
+/// Whether `repository` is `AnkiQuest/<name>`, a name GitHub allows, so a
+/// pin can't send consumers' downloads anywhere else.
+pub fn is_repository(repository: &str) -> bool {
+    let Some(name) = repository
+        .strip_prefix(OWNER)
+        .and_then(|rest| rest.strip_prefix('/'))
+    else {
+        return false;
+    };
+    !name.is_empty()
+        && !name.starts_with('.')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
 /// Whether `text` is `len` lowercase hex digits.
 pub fn is_hex(text: &str, len: usize) -> bool {
     text.len() == len && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
@@ -139,6 +173,7 @@ mod tests {
 
     fn release(tag: &str) -> Pin {
         Pin {
+            repository: None,
             tag: Some(tag.to_owned()),
             commit: Some("c".repeat(COMMIT_LEN)),
             assets: ASSETS
@@ -162,6 +197,28 @@ mod tests {
     #[test]
     fn release_pin() {
         assert_eq!(release("art-3").check_release(), Ok(()));
+    }
+
+    #[test]
+    fn repository() {
+        let mut pin = release("art-24");
+        assert_eq!(pin.repository(), DEFAULT_REPO);
+        pin.repository = Some("AnkiQuest/ankiquest.github.io".into());
+        assert_eq!(pin.check_release(), Ok(()));
+        assert_eq!(pin.repository(), "AnkiQuest/ankiquest.github.io");
+        for bad in [
+            "Other/repo",
+            "AnkiQuest/",
+            "AnkiQuest/../x",
+            "AnkiQuest/a?b",
+            "AnkiQuest",
+        ] {
+            pin.repository = Some(bad.into());
+            assert!(
+                pin.check_release().unwrap_err().contains("repository"),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

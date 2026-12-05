@@ -61,14 +61,18 @@ AnkiQuest-Agents sends when its default branch changes. The repositories are
 the `TARGETS` list in that workflow; `AGENTS.md` lives on each one's default
 branch, read from GitHub.
 
-## AnkiQuest-Art releases
+## Art releases
 
 The `art` job (`.github/workflows/art.yml`) keeps every repository that uses
-companion art on the latest [AnkiQuest-Art](https://github.com/AnkiQuest/AnkiQuest-Art)
-release. The repositories are listed in `art-consumers.json`: AnkiQuest-Server,
+companion art on the latest Art release. Releases come from
+[AnkiQuest/ankiquest.github.io](https://github.com/AnkiQuest/ankiquest.github.io),
+which carries on the `art-<N>` numbering of
+[AnkiQuest-Art](https://github.com/AnkiQuest/AnkiQuest-Art), where Art lived
+before; the job takes the highest tag of either (`ART_REPOS`). The repositories are listed in `art-consumers.json`: AnkiQuest-Server,
 AnkiQuest-Desktop, AnkiQuest-Android and AnkiQuest.github.io.
 
-Each carries the pin file `ankiquest-art.json` at its root: the release's
+Each carries the pin file `ankiquest-art.json` at its root: the
+`repository` that published the release (none means AnkiQuest-Art), its
 `tag`, the Art `commit` it was built from, and the SHA-256 of every release
 asset (`android-drawables.zip`, `addon-art.zip`, `masters.zip`,
 `archive.zip`, `manifest.json`, `poses.json`) and, from the releases that
@@ -81,14 +85,14 @@ first release its file may have `"tag": null`.
 The job downloads the release's `ankiquest-art.json` and `SHA256SUMS`, checks
 the pin file against them, and compares it byte for byte with each
 repository's copy on its default branch (a missing file differs). Where it
-differs, it commits only that file, `chore(art): use AnkiQuest-Art <tag>`, and
+differs, it commits only that file, `chore(art): use Art release <tag>`, and
 pushes it straight to the default branch, as the `agents` job does: the art was
-reviewed in AnkiQuest-Art. A fallback pull request (see "Landing") lists the
+reviewed in the repository that released it. A fallback pull request (see "Landing") lists the
 old and new tag, the Art compare link and the asset hashes that changed.
 
 It runs on a `repository_dispatch` of type `art-released` with client payload
-`{"tag": "art-<N>"}`, which AnkiQuest-Art's release workflow sends after
-publishing; daily, taking the latest `art-<N>` release; and on demand, with an
+`{"tag": "art-<N>", "repository": "<owner>/<name>"}`, which the release
+workflow sends after publishing (no repository means AnkiQuest-Art); daily, taking the latest `art-<N>` release; and on demand, with an
 optional tag. One run at a time, never cancelled. The logic is
 `tools/art-pin`, a Rust tool tested by the `check` workflow
 (`cargo test` in `tools/art-pin`).

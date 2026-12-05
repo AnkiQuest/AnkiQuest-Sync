@@ -27,9 +27,10 @@ pub fn parse(text: &str) -> Result<BTreeMap<String, String>, String> {
     Ok(sums)
 }
 
-/// Checks a downloaded pin file: its own hash in `SHA256SUMS`, the tag it
-/// was downloaded as, its shape, and each asset hash against `SHA256SUMS`.
-pub fn verify(pin_bytes: &[u8], sums_text: &str, tag: &str) -> Result<Pin, String> {
+/// Checks a downloaded pin file: its own hash in `SHA256SUMS`, the tag and
+/// repository it was downloaded from, its shape, and each asset hash against
+/// `SHA256SUMS`.
+pub fn verify(pin_bytes: &[u8], sums_text: &str, tag: &str, repo: &str) -> Result<Pin, String> {
     let sums = parse(sums_text)?;
 
     // The pin file itself, before anything in it is read
@@ -47,6 +48,12 @@ pub fn verify(pin_bytes: &[u8], sums_text: &str, tag: &str) -> Result<Pin, Strin
     let pin = Pin::parse(pin_bytes)?;
     if pin.tag.as_deref() != Some(tag) {
         return Err(format!("{FILE}: tag {:?}, release {tag}", pin.tag));
+    }
+    if pin.repository() != repo {
+        return Err(format!(
+            "{FILE}: repository {}, release of {repo}",
+            pin.repository()
+        ));
     }
     pin.check_release()?;
 
@@ -70,7 +77,7 @@ fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pin::ASSETS;
+    use crate::pin::{ASSETS, DEFAULT_REPO};
 
     const TAG: &str = "art-13";
 
@@ -105,8 +112,22 @@ mod tests {
     #[test]
     fn good_release() {
         let pin = pin_json(TAG);
-        let checked = verify(pin.as_bytes(), &sums_for(&pin), TAG).unwrap();
+        let checked = verify(pin.as_bytes(), &sums_for(&pin), TAG, DEFAULT_REPO).unwrap();
         assert_eq!(checked.tag.as_deref(), Some(TAG));
+    }
+
+    #[test]
+    fn release_of_another_repository() {
+        let moved = "AnkiQuest/ankiquest.github.io";
+        let pin = pin_json(TAG).replacen('{', &format!("{{\"repository\": \"{moved}\", "), 1);
+        let sums = sums_for(&pin);
+        assert!(verify(pin.as_bytes(), &sums, TAG, moved).is_ok());
+        let error = verify(pin.as_bytes(), &sums, TAG, DEFAULT_REPO).unwrap_err();
+        assert!(error.contains("repository"), "{error}");
+
+        // A pin that names none was published by AnkiQuest-Art.
+        let old = pin_json(TAG);
+        assert!(verify(old.as_bytes(), &sums_for(&old), TAG, moved).is_err());
     }
 
     #[test]
@@ -115,7 +136,7 @@ mod tests {
         let sums = sums_for(&pin);
         let altered = pin.replace("\"tag\"", "\"tag\" ");
         assert!(
-            verify(altered.as_bytes(), &sums, TAG)
+            verify(altered.as_bytes(), &sums, TAG, DEFAULT_REPO)
                 .unwrap_err()
                 .contains("SHA-256")
         );
@@ -130,7 +151,7 @@ mod tests {
             .map(|l| format!("{l}\n"))
             .collect();
         assert!(
-            verify(pin.as_bytes(), &sums, TAG)
+            verify(pin.as_bytes(), &sums, TAG, DEFAULT_REPO)
                 .unwrap_err()
                 .contains("does not list")
         );
@@ -140,7 +161,7 @@ mod tests {
     fn other_tag() {
         let pin = pin_json("art-12");
         assert!(
-            verify(pin.as_bytes(), &sums_for(&pin), TAG)
+            verify(pin.as_bytes(), &sums_for(&pin), TAG, DEFAULT_REPO)
                 .unwrap_err()
                 .contains("release art-13")
         );
@@ -151,7 +172,7 @@ mod tests {
         let pin = pin_json(TAG);
         let sums = sums_for(&pin).replacen(&hash_of(2), &hash_of(9), 1);
         assert!(
-            verify(pin.as_bytes(), &sums, TAG)
+            verify(pin.as_bytes(), &sums, TAG, DEFAULT_REPO)
                 .unwrap_err()
                 .contains("masters.zip")
         );
