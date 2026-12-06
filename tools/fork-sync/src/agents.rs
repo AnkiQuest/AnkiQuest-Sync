@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! A repository's AGENTS.md and CLAUDE.md, as AnkiQuest-Agents defines them.
+//! A repository's AGENTS.md and CLAUDE.md, as Agents defines them.
 
 /// CLAUDE.md in every repository: Claude Code reads AGENTS.md through it.
 pub const CLAUDE: &str = "@AGENTS.md\n";

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! An upstream's own agent instructions, kept verbatim at the end of a
-//! fork's AGENTS.md, after an introduction from AnkiQuest-Agents
+//! fork's AGENTS.md, after an introduction from Agents
 //! (`upstream.md`).
 
 use std::fs;

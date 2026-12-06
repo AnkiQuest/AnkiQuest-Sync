@@ -10,7 +10,7 @@
 # stops the merge: files are committed with their markers and submodules
 # keep our commit, and the pull request lists what is left, so people fix it
 # on the branch. In an upstream merge, AGENTS.md and CLAUDE.md are written
-# from AnkiQuest-Agents and the merged upstream's own CLAUDE.md and
+# from Agents and the merged upstream's own CLAUDE.md and
 # AGENTS.md (the "Upstream guidance" section, introduced by upstream.md), so
 # a change to upstream's guidance arrives in this pull request; the agents
 # job writes the same section once it is merged. A watched source's merge
@@ -42,7 +42,7 @@
 #
 # FORK_SYNC_TOKEN: fine-grained token for the AnkiQuest organisation with Contents,
 # Workflows, Pull requests and Issues read and write on every fork, and Contents
-# read on AnkiQuest-Agents. GITHUB_TOKEN can't be used: it cannot write to other
+# read on Agents. GITHUB_TOKEN can't be used: it cannot write to other
 # repositories, cannot push upstream commits that change workflows, and pull requests
 # it opens start no CI. The mirror job pushes with the same Contents and
 # Workflows write on each mirror's target (a fork).
@@ -138,7 +138,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.compare.outputs.upstream_new != '0'
         with:
-          repository: AnkiQuest/AnkiQuest-Agents
+          repository: AnkiQuest/Agents
           path: agents
           token: ${{ secrets.FORK_SYNC_TOKEN }}
           persist-credentials: false
@@ -186,7 +186,7 @@ jobs:
           else
             section="../agents/repos/${FORK#*/}.md"
             if [ ! -f "$section" ]; then
-              echo "::error::$FORK has no section in AnkiQuest-Agents (repos/${FORK#*/}.md)"
+              echo "::error::$FORK has no section in Agents (repos/${FORK#*/}.md)"
               exit 1
             fi
             fork-sync guidance "$upstream_ref" ../guidance

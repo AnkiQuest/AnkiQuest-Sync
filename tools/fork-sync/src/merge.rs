@@ -3,7 +3,7 @@
 //! Merges an upstream commit into the checked-out sync branch. Conflicts
 //! never stop the merge: files are committed with their markers and
 //! submodules keep our commit, so people resolve them on the branch.
-//! AGENTS.md and CLAUDE.md are always written from AnkiQuest-Agents and
+//! AGENTS.md and CLAUDE.md are always written from Agents and
 //! the merged upstream's guidance.
 
 use std::collections::BTreeMap;
