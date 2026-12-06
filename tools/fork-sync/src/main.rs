@@ -6,7 +6,7 @@
 //! run in the current directory's checkout; those marked (gh) read GitHub
 //! with `gh api` and GH_TOKEN.
 //!
-//! <shared>, <section> and <intro> are AnkiQuest-Agents' shared.md,
+//! <shared>, <section> and <intro> are Agents' shared.md,
 //! repos/<repository>.md and upstream.md (the introduction of the
 //! "Upstream guidance" section).
 //!

@@ -39,12 +39,12 @@ around it.
 ## AGENTS.md
 
 The `agents` job (`.github/workflows/agents.yml`) writes each repository's
-`AGENTS.md` from [AnkiQuest-Agents](https://github.com/AnkiQuest/AnkiQuest-Agents):
+`AGENTS.md` from [Agents](https://github.com/AnkiQuest/Agents):
 `shared.md`, a blank line, `repos/<repository>.md`. A fork's `AGENTS.md` ends
 with an "Upstream guidance" section: upstream's own `CLAUDE.md` and
 `AGENTS.md`, verbatim, at the upstream commit the fork last merged (files that
 only point at another, such as `@AGENTS.md` or a symlink, and duplicates are
-left out), introduced by AnkiQuest-Agents' `upstream.md`. The forks are those
+left out), introduced by Agents' `upstream.md`. The forks are those
 in `forks.json`; `fork-sync agents ... merged` finds the commit (the merge base
 of the fork's branch and upstream's) and reads the files through the GitHub
 API. The `sync` job writes the same section when it merges that commit, so this
@@ -52,12 +52,12 @@ job changes it only when `upstream.md` changes or a branch's copy is out of
 date (edited by hand, or written in an older format); new upstream text
 arrives with the sync pull request. `CLAUDE.md` is
 `@AGENTS.md` in every repository. Where either differs, it commits both,
-`chore(agents): update AGENTS.md from AnkiQuest-Agents`, and pushes the commit
+`chore(agents): update AGENTS.md from Agents`, and pushes the commit
 straight to the default branch as a fast-forward: the rules were reviewed in
-AnkiQuest-Agents, so nobody reviews or merges it again, and the token's
+Agents, so nobody reviews or merges it again, and the token's
 account bypasses the branch's ruleset. See "Landing" below. It runs daily, on
 demand, and on a `repository_dispatch` of type `agents-changed`, which
-AnkiQuest-Agents sends when its default branch changes. The repositories are
+Agents sends when its default branch changes. The repositories are
 the `TARGETS` list in that workflow; `AGENTS.md` lives on each one's default
 branch, read from GitHub.
 
@@ -250,7 +250,7 @@ on the eight forks (the `sync` job pushes upstream and watched sources' commits,
 which may change workflows, to `sync/...` branches; the `watch` job pushes pin
 branches and opens their pull requests in the `pin` entries' targets), Contents and Pull requests read
 and write on the other repositories in `TARGETS` and in `art-consumers.json`, and Contents read on
-AnkiQuest-Agents and AnkiQuest-Art. The `watch` job writes AnkiQuest-Sync's own
+Agents and AnkiQuest-Art. The `watch` job writes AnkiQuest-Sync's own
 issues with the job's `GITHUB_TOKEN`.
 
 - **Mirrors**: Contents and Workflows write on each target in `mirrors.json`

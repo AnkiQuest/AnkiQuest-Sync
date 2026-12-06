@@ -455,7 +455,7 @@ mod tests {
         Change {
             repo: REPO.into(),
             fallback: FALLBACK.into(),
-            title: "chore(agents): update AGENTS.md from AnkiQuest-Agents".into(),
+            title: "chore(agents): update AGENTS.md from Agents".into(),
             message: "Generated.".into(),
             body: "Body.".into(),
             files: vec![

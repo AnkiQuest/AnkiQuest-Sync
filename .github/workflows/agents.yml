@@ -1,4 +1,4 @@
-# Writes each AnkiQuest repository's AGENTS.md from AnkiQuest/AnkiQuest-Agents:
+# Writes each AnkiQuest repository's AGENTS.md from AnkiQuest/Agents:
 # shared.md, a blank line, repos/<repository>.md. A fork's AGENTS.md (a
 # repository in forks.json) ends with an "Upstream guidance" section:
 # upstream.md, then upstream's own CLAUDE.md and AGENTS.md at the newest
@@ -9,7 +9,7 @@
 # it. CLAUDE.md is "@AGENTS.md" in every repository. Where either file
 # differs from the repository's branch, the job commits both and pushes the
 # commit to that branch as a fast-forward: the rules were reviewed in
-# AnkiQuest-Agents, and the token's account bypasses the branch's ruleset.
+# Agents, and the token's account bypasses the branch's ruleset.
 # A refused push is tried once more on the latest branch; refused again, the
 # commit goes to branch agents-sync and one pull request with auto-merge on,
 # and the job summary says so. A later run merges that pull request with
@@ -21,7 +21,7 @@
 #
 # FORK_SYNC_TOKEN: see sync.yml; it also needs Contents and Pull requests read and
 # write on every repository in TARGETS (Pull requests write for the fallback
-# and its auto-merge), and Contents read on AnkiQuest-Agents. fork-sync reads
+# and its auto-merge), and Contents read on Agents. fork-sync reads
 # each fork's merge base and guidance files with it. Its account is
 # a bypass actor of each TARGETS repository's default-branch ruleset.
 name: Distribute AGENTS.md
@@ -56,7 +56,7 @@ env:
       "AnkiQuest/Dev",
       "AnkiQuest/Hosting",
       "AnkiQuest/AnkiQuest-Sync",
-      "AnkiQuest/AnkiQuest-Agents",
+      "AnkiQuest/Agents",
       "AnkiQuest/AnkiQuest.github.io"
     ]
 
@@ -76,7 +76,7 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: AnkiQuest/AnkiQuest-Agents
+          repository: AnkiQuest/Agents
           path: source
           token: ${{ secrets.FORK_SYNC_TOKEN }}
           persist-credentials: false
@@ -99,7 +99,7 @@ jobs:
         run: |
           gh auth setup-git
           source_sha=$(git -C source rev-parse HEAD)
-          title="chore(agents): update AGENTS.md from AnkiQuest-Agents"
+          title="chore(agents): update AGENTS.md from Agents"
           failed=0
 
           for repo in $(jq -r '.[]' <<<"$TARGETS"); do
@@ -114,12 +114,12 @@ jobs:
               echo "::error::$repo: fork-sync agents failed"; failed=1; continue
             fi
             echo "@AGENTS.md" > claude.md
-            echo "Generated from AnkiQuest/AnkiQuest-Agents $source_sha. Change the rules there, not here: shared.md for all repositories, repos/${repo#*/}.md for this one.
+            echo "Generated from AnkiQuest/Agents $source_sha. Change the rules there, not here: shared.md for all repositories, repos/${repo#*/}.md for this one.
 
           AnkiQuest-Sync pushes these updates to $branch directly. It opened this pull request because the push was refused; a later run of AnkiQuest-Sync merges it once its checks pass." > body.md
 
             source-watch land "$repo" agents-sync "$title" \
-              "Generated from AnkiQuest/AnkiQuest-Agents $source_sha: shared.md and repos/${repo#*/}.md." \
+              "Generated from AnkiQuest/Agents $source_sha: shared.md and repos/${repo#*/}.md." \
               body.md "$GITHUB_STEP_SUMMARY" "$RUNNER_TEMP/land" \
               AGENTS.md=agents.md CLAUDE.md=claude.md || failed=1
           done
